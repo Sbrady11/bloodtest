@@ -24,8 +24,8 @@ Coding agents (`omp`, Claude Code, Codex) write hundreds of megabytes of local `
 
 ## Interfaces (one native binary)
 
-- **Live Web UI (`bloodtest serve`):** Light Linear-style workbench at `http://127.0.0.1:7337/` with an active 1.5s reactor watcher, **Actions** view (recommended fixes + highest-friction turns), **Sessions** trace inspector with `⌘K` search and O(1) lazy raw JSONL byte-offset reads, and **Memory & Skills** management.
-- **Native macOS Metal Desktop App (`bloodtest --gui` / `BloodTest.app`):** 3-column Master–Detail native Metal app built with Blood's `ui` + `ui.app` packages, light/dark toggle (`⌘T`), live background worker sync, and 1-click rule capture.
+- **Live Web UI (`bloodtest serve`):** Workbench at `http://127.0.0.1:7337/` with an active 1.5s reactor watcher, switchable **Light Linear** and **NERV** (`Original` / `Wille` / `Modern`) themes, **Actions** view, **Sessions** trace inspector with `⌘K` search and O(1) lazy raw JSONL byte-offset reads, and **Memory & Skills** management.
+- **Native macOS Metal Desktop App (`bloodtest --gui` / `BloodTest.app`):** 3-column Master–Detail native Metal app built with Blood's `ui` + `ui.app` packages, Light / NERV theme cycler (`⌘T`), live auto-sync, and 1-click rule capture.
 - **Compact Desktop Widget (`bloodtest --widget`):** Draggable `392×214` macOS desktop HUD showing flagged sessions, tool errors, spend, and recent sessions.
 - **macOS / iOS WidgetKit Companion (`--widget-sync` + `widget/ios/`):** Writes `~/.config/bloodtest/widget.json` for native SwiftUI Small/Medium/Large widgets.
 - **Dual-Era MCP Server (`bloodtest mcp` stdio & `POST /mcp` Streamable HTTP):** Exposes `session_search`, `session_frustrations`, `session_trace`, `memory_brief`, `memory_search`, `memory_get`, `memory_put`, `method_*`, `skill_search`, `skill_get`, and `rex_context`.
@@ -84,6 +84,7 @@ Everything is 100% configurable via JSON. Resolution precedence:
   "data_dir": "~/.bloodtest",
   "port": 7337,
   "watch_poll_ms": 1500,
+  "theme": "light",
   "session_roots": [
     { "path": "~/.omp/agent/sessions", "harness": "omp" },
     { "path": "~/.claude/projects", "harness": "claude" },

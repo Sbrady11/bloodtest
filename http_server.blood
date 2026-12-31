@@ -20,6 +20,7 @@ const ROUTE_SESS_STATUS: u32 = 14
 struct LiveStatusResp {
     pub watching: bool
     pub poll_ms: u64
+    pub theme: str
     pub revision: u64
     pub last_scan_us: u64
     pub last_changed_files: u64
@@ -292,6 +293,7 @@ priv fn dispatch_http(mut st: ServerState, req: http.Request) -> http.Response n
             let enc = std.json.encode(LiveStatusResp {
                 watching: st.watch_poll_ms > 0,
                 poll_ms: st.watch_poll_ms,
+                theme: st.cfg.theme.clone(),
                 revision: st.revision,
                 last_scan_us: st.last_scan_us,
                 last_changed_files: st.last_changed_files,

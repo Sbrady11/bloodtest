@@ -2,6 +2,7 @@
   "data_dir": "~/.bloodtest",
   "port": 7337,
   "watch_poll_ms": 1500,
+  "theme": "light",
   "session_roots": [
     { "path": "~/.omp/agent/sessions", "harness": "omp" },
     { "path": "~/.claude/projects", "harness": "claude" },

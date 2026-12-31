@@ -309,6 +309,22 @@ test "OMP JSONL streaming parser, bsqlite FTS5 session index, lazy raw read, and
     write_widget_snapshot(wpath, snap)?
     let wtxt = std.sys.Fs.read_text(wpath)?
     assert wtxt.contains("abc12345-test")
+
+    // Exact USD formatting check (no $$ interpolation bug)
+    assert fmt_usd(1190.77) == "$1190.77"
+    assert fmt_usd(0.05) == "$0.05"
+    assert fmt_usd(0.0) == "$0.00"
+
+    // JSON config + theme precedence
+    let cfg_path = std.path.join(root, "bloodtest.json")
+    std.sys.write_text(cfg_path, "{\"port\": 9123, \"watch_poll_ms\": 2500, \"theme\": \"nerv\"}\n")?
+    let eff = load_effective_config(.Some(cfg_path.clone()), false, .None, .None, .None, .None)
+    assert eff.port == 9123
+    assert eff.watch_poll_ms == 2500
+    assert eff.theme == "nerv"
+    let eff2 = load_effective_config(.Some(cfg_path), false, .None, .Some(8888u16), .None, .Some("nerv-wille"))
+    assert eff2.port == 8888
+    assert eff2.theme == "nerv-wille"
   }
 }
 
@@ -319,12 +335,12 @@ test "bloodtest.json config loader honors CLI > JSON > defaults" {
     let cfg_path = std.path.join(tmp.path(), "custom.json")
     std.sys.write_text(cfg_path, r#"{"port":8123,"watch_poll_ms":2500,"data_dir":"/tmp/bt_custom"}"#)?
 
-    let c1 = load_effective_config(.Some(cfg_path.clone()), false, .None, .None, .None)
+    let c1 = load_effective_config(.Some(cfg_path.clone()), false, .None, .None, .None, .None)
     assert c1.port == 8123
     assert c1.watch_poll_ms == 2500
     assert c1.data_dir == "/tmp/bt_custom"
 
-    let c2 = load_effective_config(.Some(cfg_path), false, .Some("/tmp/bt_cli"), .Some(9001), .Some(500))
+    let c2 = load_effective_config(.Some(cfg_path), false, .Some("/tmp/bt_cli"), .Some(9001), .Some(500), .Some("nerv"))
     assert c2.port == 9001
     assert c2.watch_poll_ms == 500
     assert c2.data_dir == "/tmp/bt_cli"

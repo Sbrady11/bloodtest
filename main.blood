@@ -164,6 +164,7 @@ pub fn main() -> u8 {
             flag_val(args.view_of(), "--data"),
             cli_port,
             cli_watch,
+            flag_val(args.view_of(), "--theme"),
         )
         let data_dir = cfg.data_dir.clone()
 

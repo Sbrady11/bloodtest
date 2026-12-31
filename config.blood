@@ -35,6 +35,7 @@ pub struct AppConfigFile {
     pub data_dir: str = ""
     pub port: u16 = 7337
     pub watch_poll_ms: u64 = 1500
+    pub theme: str = "light"
     pub session_roots: Vec<SessionRootConfig> = []
     pub skill_dirs: Vec<SkillDirConfig> = []
     pub frustration: FrustrationConfig = FrustrationConfig {}
@@ -47,6 +48,7 @@ pub struct EffectiveConfig {
     pub data_dir: str
     pub port: u16
     pub watch_poll_ms: u64
+    pub theme: str
     pub session_roots: Vec<SessionRootConfig>
     pub skill_dirs: Vec<SkillDirConfig>
     pub frustration: FrustrationConfig
@@ -104,12 +106,33 @@ pub fn resolve_existing_skill_dirs(cfg: EffectiveConfig) -> Vec<(str, str)> need
     out
 }
 
+pub fn normalize_theme(raw: str) -> str {
+    let trimmed = raw.trim()
+    let bs = std.bytes.of_str(trimmed)
+    let out: Vec<u8> = []
+    for i in 0..bs.len() {
+        out.push(std.text.ascii_lower(bs[i]))
+    }
+    let t = std.text.from_utf8_slice(out.view_of()) catch { _ => trimmed.clone() }
+    if t == "nerv" || t == "nerv-original" || t == "original" {
+        return "nerv"
+    }
+    if t == "nerv-wille" || t == "wille" {
+        return "nerv-wille"
+    }
+    if t == "nerv-modern" || t == "modern" {
+        return "nerv-modern"
+    }
+    "light"
+}
+
 pub fn load_effective_config(
     explicit_config_path: Option<str>,
     no_config: bool,
     cli_data: Option<str>,
     cli_port: Option<u16>,
     cli_watch_ms: Option<u64>,
+    cli_theme: Option<str>,
 ) -> EffectiveConfig needs { std.sys.Env, std.sys.Fs } {
     let cfg_path = "".clone()
     let raw = AppConfigFile {}
@@ -167,6 +190,15 @@ pub fn load_effective_config(
         }
     }
 
+    let theme_raw = match cli_theme {
+        .Some(t) if !t.is_empty() => t.clone(),
+        _ => match std.sys.Env.var("BLOODTEST_THEME") {
+            .Some(et) if !et.is_empty() => et,
+            _ => raw.theme.clone(),
+        }
+    }
+    let theme = normalize_theme(theme_raw)
+
     let session_roots = if raw.session_roots.is_empty() {
         default_config_roots()
     } else {
@@ -190,6 +222,7 @@ pub fn load_effective_config(
         data_dir: move data_dir,
         port: port,
         watch_poll_ms: watch_poll_ms,
+        theme: move theme,
         session_roots: move session_roots,
         skill_dirs: move skill_dirs,
         frustration: raw.frustration,
