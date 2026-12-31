@@ -145,7 +145,8 @@ pub fn browser_html() -> str {
 
   /* Razor-sharp tactical geometry in NERV worlds */
   :root[data-theme^="nerv"] * { border-radius: 0 !important; }
-  :root[data-theme^="nerv"] .btn.primary { color: var(--chrome-ink); }
+  :root[data-theme^="nerv"] .btn.primary,
+  :root[data-theme^="nerv"] .toast { color: var(--chrome-ink); }
   :root[data-theme^="nerv"] .field input,
   :root[data-theme^="nerv"] .field select,
   :root[data-theme^="nerv"] .field textarea,
@@ -240,8 +241,8 @@ pub fn browser_html() -> str {
     background: var(--surface); color: var(--ink); font-size: 12.5px; font-weight: 600;
     transition: background 120ms, border-color 120ms;
   }
-  .btn:hover { border-color: var(--line-strong); background: #fff; }
-  .btn.primary { background: var(--chrome); border-color: var(--chrome); color: #fff; }
+  .btn:hover { border-color: var(--line-strong); background: var(--hover); }
+  .btn.primary { background: var(--chrome); border-color: var(--chrome); color: var(--chrome-ink); }
   .btn.primary:hover { background: var(--chrome-hover); border-color: var(--chrome-hover); }
   .btn.ghost { background: transparent; border-color: transparent; color: var(--ink-2); }
   .btn.ghost:hover { background: var(--hover); color: var(--ink); }
