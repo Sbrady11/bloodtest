@@ -11,38 +11,6 @@ pub enum GuiNav {
     ActiveNow,
 }
 
-@derive(Copy, Eq, Show)
-pub enum GuiTheme {
-    Light,
-    NervOriginal,
-    NervWille,
-    NervModern,
-}
-
-pub fn gui_theme_from_str(s: str) -> GuiTheme {
-    let t = normalize_theme(s)
-    if t == "nerv" { return .NervOriginal }
-    if t == "nerv-wille" { return .NervWille }
-    if t == "nerv-modern" { return .NervModern }
-    .Light
-}
-
-pub fn is_nerv_theme(t: GuiTheme) -> bool {
-    match t {
-        .Light => false,
-        _ => true,
-    }
-}
-
-pub fn gui_theme_label(t: GuiTheme) -> str {
-    match t {
-        .Light => "Light",
-        .NervOriginal => "NERV",
-        .NervWille => "WILLE",
-        .NervModern => "MODERN",
-    }
-}
-
 pub enum GuiMsg {
     SetNav { nav: GuiNav },
     SelectSession { idx: u64 },
@@ -50,6 +18,9 @@ pub enum GuiMsg {
     ToggleAuto,
     Refresh,
     AutoTick,
+    MarqueeTick,
+    DismissAlert,
+    ToggleSimAlert,
     OpenWebUi,
     SaveLesson,
     Quit,
@@ -68,6 +39,9 @@ priv struct GuiState {
     notice: str
     list_rev: u64
     detail_rev: u64
+    marquee_tick: u64
+    alert_dismissed: bool
+    sim_alert: bool
 }
 
 priv fn new_gui_state(move cfg: EffectiveConfig, move roots: Vec<(str, str)>) -> GuiState {
@@ -85,13 +59,22 @@ priv fn new_gui_state(move cfg: EffectiveConfig, move roots: Vec<(str, str)>) ->
         notice: "Ready",
         list_rev: 1,
         detail_rev: 1,
+        marquee_tick: 0,
+        alert_dismissed: false,
+        sim_alert: false,
     }
 }
 
-priv fn kit_theme(t: GuiTheme) -> ui.tokens.Theme {
-    match t {
-        .Light => .Light,
-        _ => .Dark,
+priv fn current_alert_level(s: GuiState) -> AlertLevel {
+    if !is_nerv_theme(s.theme) || s.alert_dismissed {
+        return .None
+    }
+    if s.sim_alert {
+        return .Critical
+    }
+    match s.insights {
+        .Some(ins) => classify_telemetry_alert(ins, false),
+        .None => .None,
     }
 }
 
@@ -223,13 +206,10 @@ priv fn gui_update(
             }
         }
         .ToggleTheme => {
-            s.theme = match s.theme {
-                .Light => .NervOriginal,
-                .NervOriginal => .NervWille,
-                .NervWille => .NervModern,
-                .NervModern => .Light,
-            }
-            s.notice = "Theme: ${gui_theme_label(s.theme)}"
+            s.theme = next_gui_theme(s.theme)
+            let tok = nerv_tokens_for(s.theme)
+            s.notice = if is_nerv_theme(s.theme) { "NERV-UI: ${tok.name} (${tok.kanji})" } else { "Theme: Light" }
+            s.alert_dismissed = false
             s.list_rev += 1
             s.detail_rev += 1
         }
@@ -244,6 +224,18 @@ priv fn gui_update(
             if s.auto_refresh {
                 sync_gui_now(mut s, mut sessions)
             }
+        }
+        .MarqueeTick => {
+            s.marquee_tick += 1
+        }
+        .DismissAlert => {
+            s.alert_dismissed = true
+            s.sim_alert = false
+        }
+        .ToggleSimAlert => {
+            s.sim_alert = !s.sim_alert
+            s.alert_dismissed = false
+            s.notice = if s.sim_alert { "RED ALERT DRILL ACTIVE" } else { "Drill cleared" }
         }
         .OpenWebUi => {
             open_web_browser(s.cfg.port)
@@ -272,100 +264,19 @@ priv fn gui_update(
     }
 }
 
-priv struct Palette {
-    bg: ui.Color
-    surface: ui.Color
-    elevated: ui.Color
-    border: ui.Color
-    ink: ui.Color
-    ink_2: ui.Color
-    ink_3: ui.Color
-    accent: ui.Color
-    accent_soft: ui.Color
-    ok: ui.Color
-    warn: ui.Color
-    danger: ui.Color
-    danger_soft: ui.Color
-}
-
-priv fn palette_for(t: GuiTheme) -> Palette {
-    match t {
-        .Light => Palette {
-            bg: ui.Color.from_rgb(0xf3f6fb, 1.0),
-            surface: ui.Color.from_rgb(0xffffff, 1.0),
-            elevated: ui.Color.from_rgb(0xf8fafd, 1.0),
-            border: ui.Color.from_rgb(0xe2e6ee, 1.0),
-            ink: ui.Color.from_rgb(0x0f172a, 1.0),
-            ink_2: ui.Color.from_rgb(0x5b616e, 1.0),
-            ink_3: ui.Color.from_rgb(0x838a96, 1.0),
-            accent: ui.Color.from_rgb(0x2f6fd0, 1.0),
-            accent_soft: ui.Color.from_rgb(0xeaf1fc, 1.0),
-            ok: ui.Color.from_rgb(0x12855f, 1.0),
-            warn: ui.Color.from_rgb(0xb45309, 1.0),
-            danger: ui.Color.from_rgb(0xdc2626, 1.0),
-            danger_soft: ui.Color.from_rgb(0xfff1f2, 1.0),
-        },
-        .NervOriginal => Palette {
-            bg: ui.Color.from_rgb(0x060405, 1.0),
-            surface: ui.Color.from_rgb(0x0d0708, 1.0),
-            elevated: ui.Color.from_rgb(0x160b0c, 1.0),
-            border: ui.Color.from_rgb(0xf08724, 0.44),
-            ink: ui.Color.from_rgb(0xf4e8dc, 1.0),
-            ink_2: ui.Color.from_rgb(0xf4e8dc, 0.68),
-            ink_3: ui.Color.from_rgb(0xf4e8dc, 0.40),
-            accent: ui.Color.from_rgb(0xf08724, 1.0),
-            accent_soft: ui.Color.from_rgb(0xf08724, 0.16),
-            ok: ui.Color.from_rgb(0x5ee39b, 1.0),
-            warn: ui.Color.from_rgb(0xf5b731, 1.0),
-            danger: ui.Color.from_rgb(0xff564a, 1.0),
-            danger_soft: ui.Color.from_rgb(0x4a0700, 1.0),
-        },
-        .NervWille => Palette {
-            bg: ui.Color.from_rgb(0x040912, 1.0),
-            surface: ui.Color.from_rgb(0x0b1629, 1.0),
-            elevated: ui.Color.from_rgb(0x10203a, 1.0),
-            border: ui.Color.from_rgb(0x38e8ff, 0.34),
-            ink: ui.Color.from_rgb(0xe4f2ff, 1.0),
-            ink_2: ui.Color.from_rgb(0xd0e8ff, 0.68),
-            ink_3: ui.Color.from_rgb(0xa0cef5, 0.40),
-            accent: ui.Color.from_rgb(0x38e8ff, 1.0),
-            accent_soft: ui.Color.from_rgb(0x38e8ff, 0.14),
-            ok: ui.Color.from_rgb(0x3ef2a5, 1.0),
-            warn: ui.Color.from_rgb(0xffb020, 1.0),
-            danger: ui.Color.from_rgb(0xff6259, 1.0),
-            danger_soft: ui.Color.from_rgb(0x3d0d12, 1.0),
-        },
-        .NervModern => Palette {
-            bg: ui.Color.from_rgb(0x09090b, 1.0),
-            surface: ui.Color.from_rgb(0x141417, 1.0),
-            elevated: ui.Color.from_rgb(0x1c1c21, 1.0),
-            border: ui.Color.from_rgb(0xffffff, 0.16),
-            ink: ui.Color.from_rgb(0xf4f4f6, 1.0),
-            ink_2: ui.Color.from_rgb(0x9f9fa9, 1.0),
-            ink_3: ui.Color.from_rgb(0x6e6e78, 1.0),
-            accent: ui.Color.from_rgb(0xd5b465, 1.0),
-            accent_soft: ui.Color.from_rgb(0xd5b465, 0.15),
-            ok: ui.Color.from_rgb(0x4ade80, 1.0),
-            warn: ui.Color.from_rgb(0xe5a93c, 1.0),
-            danger: ui.Color.from_rgb(0xf25a44, 1.0),
-            danger_soft: ui.Color.from_rgb(0x30110d, 1.0),
-        },
-    }
-}
-
 priv fn draw_desktop(s: GuiState, mut v: ui.View<GuiMsg>) {
-    let p = palette_for(s.theme)
-    let kt = kit_theme(s.theme)
+    let tok = nerv_tokens_for(s.theme)
+    let kt = kit_theme_for(s.theme)
+    let nerv = is_nerv_theme(s.theme)
 
-    let root_st = v.style(ui.Style { bg: .Some(p.bg) })
+    let root_st = v.style(ui.Style { bg: .Some(tok.bg) })
     let side_st = v.style(ui.Style {
-        bg: .Some(p.elevated),
+        bg: .Some(tok.bg_elevated),
         pad: ui.Insets { top: 44.0, left: 14.0, right: 14.0, bottom: 14.0 },
     })
-    let top_st = v.style(ui.Style { bg: .Some(p.surface), pad: ui.Insets.xy(16.0, 10.0) })
-    let insp_st = v.style(ui.Style { bg: .Some(p.surface), pad: ui.Insets.all(16.0) })
-    let div_st = v.style(ui.Style { bg: .Some(p.border) })
-    let nerv = is_nerv_theme(s.theme)
+    let top_st = v.style(ui.Style { bg: .Some(tok.surface), pad: ui.Insets.xy(16.0, 10.0) })
+    let insp_st = v.style(ui.Style { bg: .Some(tok.surface), pad: ui.Insets.all(16.0) })
+    let div_st = v.style(ui.Style { bg: .Some(tok.border) })
     let r_card: f32 = if nerv { 0.0 } else { 10.0 }
     let r_sm: f32 = if nerv { 0.0 } else { 8.0 }
     let r_dot: f32 = if nerv { 0.0 } else { 4.0 }
@@ -375,38 +286,39 @@ priv fn draw_desktop(s: GuiState, mut v: ui.View<GuiMsg>) {
     let f_reg = if nerv { ui.FACE_MONO } else { ui.FACE_REGULAR }
 
     let card_st = v.style(ui.Style {
-        bg: .Some(p.surface),
-        border: .Some(p.border),
+        bg: .Some(tok.surface),
+        border: .Some(tok.border),
         border_w: bw,
         radius: r_card,
         pad: ui.Insets.all(12.0),
     })
     let card_danger_st = v.style(ui.Style {
-        bg: .Some(p.danger_soft),
-        border: .Some(p.danger),
+        bg: .Some(tok.alert_soft),
+        border: .Some(tok.alert),
         border_w: bw,
         radius: r_card,
         pad: ui.Insets.all(12.0),
     })
     let nav_idle = v.style(ui.Style { radius: r_sm, pad: ui.Insets.xy(10.0, 7.0) })
-    let nav_on = v.style(ui.Style { bg: .Some(p.surface), border: .Some(p.border), border_w: bw, radius: r_sm, pad: ui.Insets.xy(10.0, 7.0) })
-    let row_idle = v.style(ui.Style { bg: .Some(p.surface), border: .Some(p.border), border_w: bw, radius: r_sm, pad: ui.Insets.xy(12.0, 10.0) })
-    let row_sel = v.style(ui.Style { bg: .Some(p.accent_soft), border: .Some(p.accent), border_w: bw, radius: r_sm, pad: ui.Insets.xy(12.0, 10.0) })
+    let nav_on = v.style(ui.Style { bg: .Some(tok.surface), border: .Some(if nerv { tok.border_strong } else { tok.border }), border_w: bw, radius: r_sm, pad: ui.Insets.xy(10.0, 7.0) })
+    let row_idle = v.style(ui.Style { bg: .Some(tok.surface), border: .Some(tok.border), border_w: bw, radius: r_sm, pad: ui.Insets.xy(12.0, 10.0) })
+    let row_sel = v.style(ui.Style { bg: .Some(tok.accent_soft), border: .Some(tok.accent), border_w: bw, radius: r_sm, pad: ui.Insets.xy(12.0, 10.0) })
 
-    let brand_st = v.style(ui.Style { color: .Some(if nerv { p.accent } else { p.ink }), font: ui.Font { size_pt: 15.0, face: f_bold } })
-    let h2_st = v.style(ui.Style { color: .Some(p.ink), font: ui.Font { size_pt: 14.0, face: f_semi } })
-    let title_st = v.style(ui.Style { color: .Some(p.ink), font: ui.Font { size_pt: 12.5, face: f_semi } })
-    let body_st = v.style(ui.Style { color: .Some(p.ink), font: ui.Font { size_pt: 12.0, face: f_reg } })
-    let muted_st = v.style(ui.Style { color: .Some(p.ink_2), font: ui.Font { size_pt: 11.5, face: f_reg } })
-    let mono_st = v.style(ui.Style { color: .Some(p.ink_2), font: ui.Font { size_pt: 11.0, face: ui.FACE_MONO, tabular_digits: true } })
-    let metric_st = v.style(ui.Style { color: .Some(p.ink), font: ui.Font { size_pt: 18.0, face: f_bold, tabular_digits: true } })
-    let metric_err_st = v.style(ui.Style { color: .Some(p.danger), font: ui.Font { size_pt: 18.0, face: f_bold, tabular_digits: true } })
-    let dot_ok = v.style(ui.Style { bg: .Some(p.ok), radius: r_dot })
-    let dot_warn = v.style(ui.Style { bg: .Some(p.warn), radius: r_dot })
-    let dot_err = v.style(ui.Style { bg: .Some(p.danger), radius: r_dot })
+    let brand_st = v.style(ui.Style { color: .Some(if nerv { tok.accent } else { tok.ink_strong }), font: ui.Font { size_pt: 15.0, face: f_bold } })
+    let h2_st = v.style(ui.Style { color: .Some(tok.ink_strong), font: ui.Font { size_pt: 14.0, face: f_semi } })
+    let title_st = v.style(ui.Style { color: .Some(tok.ink_strong), font: ui.Font { size_pt: 12.5, face: f_semi } })
+    let body_st = v.style(ui.Style { color: .Some(tok.ink), font: ui.Font { size_pt: 12.0, face: f_reg } })
+    let muted_st = v.style(ui.Style { color: .Some(tok.ink_muted), font: ui.Font { size_pt: 11.5, face: f_reg } })
+    let mono_st = v.style(ui.Style { color: .Some(tok.ink_muted), font: ui.Font { size_pt: 11.0, face: ui.FACE_MONO, tabular_digits: true } })
+    let metric_st = v.style(ui.Style { color: .Some(tok.ink_strong), font: ui.Font { size_pt: 18.0, face: f_bold, tabular_digits: true } })
+    let metric_err_st = v.style(ui.Style { color: .Some(tok.alert_text), font: ui.Font { size_pt: 18.0, face: f_bold, tabular_digits: true } })
+    let dot_ok = v.style(ui.Style { bg: .Some(tok.nominal), radius: r_dot })
+    let dot_warn = v.style(ui.Style { bg: .Some(tok.warning), radius: r_dot })
+    let dot_err = v.style(ui.Style { bg: .Some(tok.alert), radius: r_dot })
 
     v.key(ui.KeyIn.Char { ch: 'r' }, ui.Mods { cmd: true }, .Refresh)
     v.key(ui.KeyIn.Char { ch: 't' }, ui.Mods { cmd: true }, .ToggleTheme)
+    v.key(ui.KeyIn.Char { ch: 'e' }, ui.Mods { cmd: true }, .ToggleSimAlert)
     v.key(ui.KeyIn.Char { ch: 'o' }, ui.Mods { cmd: true }, .OpenWebUi)
     v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
 
@@ -416,7 +328,7 @@ priv fn draw_desktop(s: GuiState, mut v: ui.View<GuiMsg>) {
         // Column 1: Sidebar
         v.col("sidebar", ui.Box { w: .Fixed { pt: 232.0 }, h: .Fill, gap: 12.0, style: side_st }) { mut v =>
             v.row("sb_head", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
-                v.text("sb_brand", if nerv { "BLOODTEST // ${gui_theme_label(s.theme)}" } else { "BloodTest" }, brand_st)
+                v.text("sb_brand", if nerv { "NERV // ${tok.kanji}" } else { "BloodTest" }, brand_st)
                 ui.kit.button(mut v, "sb_sync", "Sync", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, kt, .Refresh)
             }
 
@@ -482,11 +394,22 @@ priv fn draw_desktop(s: GuiState, mut v: ui.View<GuiMsg>) {
                 }
                 v.text("top_t", "${nav_t} (${rows.len()})", h2_st)
                 v.row("top_r", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                    if nerv {
+                        ui.kit.button(mut v, "top_drill", if s.sim_alert { "CLEAR DRILL" } else { "ALERT DRILL" }, ui.kit.ButtonStyle { kind: if s.sim_alert { .Danger } else { .Ghost }, size: .Sm }, kt, .ToggleSimAlert)
+                    }
                     ui.kit.button(mut v, "top_auto", if s.auto_refresh { "Listening" } else { "Paused" }, ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, kt, .ToggleAuto)
                     ui.kit.button(mut v, "top_save", "Save lesson", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, kt, .SaveLesson)
                 }
             }
             v.rect("hd1", ui.Box { h: .Fixed { pt: 1.0 }, style: div_st })
+
+            // Full @mdrbx/nerv-ui v2.0 MAGI Triad + kinetic GPU hazard-stripe AlertFlash marquee
+            if nerv {
+                if s.insights is .Some(ins) {
+                    draw_nerv_magi_console(mut v, ins, current_alert_level(s), s.sim_alert, s.marquee_tick, tok, kt)
+                    v.rect("hd_magi", ui.Box { h: .Fixed { pt: 1.0 }, style: div_st })
+                }
+            }
 
             v.row("split", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
                 // Column 2: Session List
@@ -573,29 +496,31 @@ priv fn draw_desktop(s: GuiState, mut v: ui.View<GuiMsg>) {
     }
 }
 
-/// Compact Apple Medium Desktop Widget HUD (392 × 214).
+/// Compact Apple Medium Desktop Widget HUD (392 × 214) with NERV LevelBars & 6-world cycler.
 priv fn draw_widget(s: GuiState, mut v: ui.View<GuiMsg>) {
-    let p = palette_for(s.theme)
-    let kt = kit_theme(s.theme)
+    let tok = nerv_tokens_for(s.theme)
+    let kt = kit_theme_for(s.theme)
+    let nerv = is_nerv_theme(s.theme)
 
-    let outer_st = v.style(ui.Style { bg: .Some(p.bg), pad: ui.Insets.all(10.0) })
+    let outer_st = v.style(ui.Style { bg: .Some(tok.bg), pad: ui.Insets.all(if nerv { 6.0 } else { 10.0 }) })
     let card_st = v.style(ui.Style {
-        bg: .Some(p.surface),
-        border: .Some(p.border),
-        border_w: 1.0,
-        radius: 18.0,
-        squircle: true,
+        bg: .Some(tok.surface),
+        border: .Some(if nerv { tok.border_strong } else { tok.border }),
+        border_w: if nerv { 1.5 } else { 1.0 },
+        radius: if nerv { 0.0 } else { 18.0 },
+        squircle: !nerv,
         pad: ui.Insets.xy(14.0, 12.0),
     })
-    let title_st = v.style(ui.Style { color: .Some(p.ink), font: ui.Font { size_pt: 13.0, face: ui.FACE_SEMIBOLD } })
-    let hero_st = v.style(ui.Style { color: .Some(p.danger), font: ui.Font { size_pt: 26.0, face: ui.FACE_BOLD, tabular_digits: true } })
-    let hero_ok_st = v.style(ui.Style { color: .Some(p.ok), font: ui.Font { size_pt: 26.0, face: ui.FACE_BOLD, tabular_digits: true } })
-    let sub_st = v.style(ui.Style { color: .Some(p.ink_2), font: ui.Font { size_pt: 11.0, face: ui.FACE_MONO, tabular_digits: true } })
-    let row_t = v.style(ui.Style { color: .Some(p.ink), font: ui.Font { size_pt: 11.5, face: ui.FACE_MEDIUM } })
-    let dot_ok = v.style(ui.Style { bg: .Some(p.ok), radius: 3.5 })
-    let dot_warn = v.style(ui.Style { bg: .Some(p.warn), radius: 3.5 })
-    let dot_err = v.style(ui.Style { bg: .Some(p.danger), radius: 3.5 })
-    let vsep = v.style(ui.Style { bg: .Some(p.border) })
+    let title_st = v.style(ui.Style { color: .Some(if nerv { tok.accent } else { tok.ink_strong }), font: ui.Font { size_pt: 13.0, face: if nerv { ui.FACE_MONO } else { ui.FACE_SEMIBOLD } } })
+    let hero_st = v.style(ui.Style { color: .Some(tok.alert_text), font: ui.Font { size_pt: 26.0, face: ui.FACE_BOLD, tabular_digits: true } })
+    let hero_ok_st = v.style(ui.Style { color: .Some(tok.nominal), font: ui.Font { size_pt: 26.0, face: ui.FACE_BOLD, tabular_digits: true } })
+    let sub_st = v.style(ui.Style { color: .Some(tok.ink_muted), font: ui.Font { size_pt: 11.0, face: ui.FACE_MONO, tabular_digits: true } })
+    let row_t = v.style(ui.Style { color: .Some(tok.ink), font: ui.Font { size_pt: 11.5, face: if nerv { ui.FACE_MONO } else { ui.FACE_MEDIUM } } })
+    let dot_r: f32 = if nerv { 0.0 } else { 3.5 }
+    let dot_ok = v.style(ui.Style { bg: .Some(tok.nominal), radius: dot_r })
+    let dot_warn = v.style(ui.Style { bg: .Some(tok.warning), radius: dot_r })
+    let dot_err = v.style(ui.Style { bg: .Some(tok.alert), radius: dot_r })
+    let vsep = v.style(ui.Style { bg: .Some(tok.border) })
 
     v.key(ui.KeyIn.Char { ch: 'r' }, ui.Mods { cmd: true }, .Refresh)
     v.key(ui.KeyIn.Char { ch: 't' }, ui.Mods { cmd: true }, .ToggleTheme)
@@ -605,7 +530,7 @@ priv fn draw_widget(s: GuiState, mut v: ui.View<GuiMsg>) {
     v.col("wo", ui.Box { h: .Fill, style: outer_st }) { mut v =>
         v.col("wc", ui.Box { h: .Fill, gap: 10.0, style: card_st }) { mut v =>
             v.row("wh", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
-                v.text("wt", "BloodTest", title_st)
+                v.text("wt", if nerv { "NERV // ${tok.kanji}" } else { "BloodTest" }, title_st)
                 v.row("whr", ui.Box { w: .Hug, align: .Center, gap: 4.0 }) { mut v =>
                     ui.kit.button(mut v, "w_web", "Open", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, kt, .OpenWebUi)
                     ui.kit.button(mut v, "w_th", gui_theme_label(s.theme), ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, kt, .ToggleTheme)
@@ -620,8 +545,13 @@ priv fn draw_widget(s: GuiState, mut v: ui.View<GuiMsg>) {
                             v.text("wl0", "Scanning…", sub_st)
                         }
                         .Some(ins) => {
-                            v.text("wl1", "FLAGGED", sub_st)
+                            let smooth = if ins.total_sessions > ins.frustrated_sessions { ins.total_sessions - ins.frustrated_sessions } else { 0 }
+                            let sync_pct: u64 = if ins.total_sessions > 0 { ((smooth * 100) / ins.total_sessions).to_u64() } else { 100 }
+                            v.text("wl1", if nerv { "SYNC ${sync_pct}%" } else { "FLAGGED" }, sub_st)
                             v.text("wl2", "${ins.frustrated_sessions}/${ins.total_sessions}", if ins.frustrated_sessions > 0 { hero_st } else { hero_ok_st })
+                            if nerv {
+                                draw_nerv_level_bars(mut v, "w_lvl", sync_pct, tok)
+                            }
                             v.text("wl3", "${ins.total_tool_errors} tool err", sub_st)
                             v.text("wl4", fmt_cost(ins.total_cost_usd), sub_st)
                         }
@@ -663,11 +593,14 @@ priv fn desktop_shell(s: GuiState, mut sh: ui.app.Shell<AppWin, GuiMsg>) {
                 min: .Some(ui.Size { w: 920.0, h: 560.0 }),
                 toolbar: .Unified { sidebar_w: 232.0 },
             },
-            theme: kit_theme(s.theme),
+            theme: kit_theme_for(s.theme),
         },
     )
     sh.on_close(.Quit)
     sh.on_quit(.Quit)
+    if current_alert_level(s) != .None {
+        sh.every("marquee", std.time.millis(75), .MarqueeTick)
+    }
     if s.auto_refresh {
         let secs = std.num.max(2u64, s.cfg.watch_poll_ms / 1000).to_i64()
         sh.every("auto", std.time.seconds(secs), .AutoTick)
@@ -685,7 +618,7 @@ priv fn widget_shell(s: GuiState, mut sh: ui.app.Shell<AppWin, GuiMsg>) {
                 toolbar: .None,
                 close: .Close,
             },
-            theme: kit_theme(s.theme),
+            theme: kit_theme_for(s.theme),
         },
     )
     sh.on_close(.Quit)

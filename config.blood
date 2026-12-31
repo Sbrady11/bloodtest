@@ -123,6 +123,12 @@ pub fn normalize_theme(raw: str) -> str {
     if t == "nerv-modern" || t == "modern" {
         return "nerv-modern"
     }
+    if t == "nerv-mono" || t == "mono" {
+        return "nerv-mono"
+    }
+    if t == "nerv-blueprint" || t == "blueprint" {
+        return "nerv-blueprint"
+    }
     "light"
 }
 

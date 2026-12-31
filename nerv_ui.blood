@@ -1,0 +1,706 @@
+namespace bloodtest
+
+/// Native Blood port of `@mdrbx/nerv-ui` v2.0 semantic design tokens (`--nerv-*`)
+/// covering all 5 official worlds (`original`, `wille`, `modern`, `mono`, `blueprint`)
+/// plus clean Light Linear (`dtc-intake-agent`).
+@derive(Copy, Eq, Show)
+pub enum GuiTheme {
+    Light,
+    NervOriginal,
+    NervWille,
+    NervModern,
+    NervMono,
+    NervBlueprint,
+}
+
+@derive(Copy, Eq, Show)
+pub enum TelemetryTone {
+    Nominal,
+    Warning,
+    Alert,
+    Neutral,
+}
+
+@derive(Copy, Eq, Show)
+pub enum AlertLevel {
+    None,
+    Warning,
+    Critical,
+}
+
+pub struct NervTokens {
+    pub name: str
+    pub kanji: str
+    pub is_light: bool
+    pub radius: f32
+
+    pub bg: ui.Color
+    pub bg_elevated: ui.Color
+    pub surface: ui.Color
+    pub surface_2: ui.Color
+
+    pub ink: ui.Color
+    pub ink_strong: ui.Color
+    pub ink_muted: ui.Color
+    pub ink_subtle: ui.Color
+
+    pub accent: ui.Color
+    pub accent_ink: ui.Color
+    pub accent_soft: ui.Color
+
+    pub nominal: ui.Color
+    pub nominal_ink: ui.Color
+    pub nominal_soft: ui.Color
+
+    pub warning: ui.Color
+    pub warning_ink: ui.Color
+    pub warning_soft: ui.Color
+
+    pub alert: ui.Color
+    pub alert_text: ui.Color
+    pub alert_ink: ui.Color
+    pub alert_soft: ui.Color
+
+    pub border: ui.Color
+    pub border_strong: ui.Color
+    pub border_soft: ui.Color
+}
+
+pub fn gui_theme_from_str(s: str) -> GuiTheme {
+    let t = normalize_theme(s)
+    if t == "nerv" { return .NervOriginal }
+    if t == "nerv-wille" { return .NervWille }
+    if t == "nerv-modern" { return .NervModern }
+    if t == "nerv-mono" { return .NervMono }
+    if t == "nerv-blueprint" { return .NervBlueprint }
+    .Light
+}
+
+pub fn next_gui_theme(t: GuiTheme) -> GuiTheme {
+    match t {
+        .Light => .NervOriginal,
+        .NervOriginal => .NervWille,
+        .NervWille => .NervModern,
+        .NervModern => .NervMono,
+        .NervMono => .NervBlueprint,
+        .NervBlueprint => .Light,
+    }
+}
+
+pub fn is_nerv_theme(t: GuiTheme) -> bool {
+    t != .Light
+}
+
+pub fn gui_theme_label(t: GuiTheme) -> str {
+    match t {
+        .Light => "Light",
+        .NervOriginal => "NERV",
+        .NervWille => "WILLE",
+        .NervModern => "MODERN",
+        .NervMono => "MONO",
+        .NervBlueprint => "BLUEPRINT",
+    }
+}
+
+pub fn kit_theme_for(t: GuiTheme) -> ui.tokens.Theme {
+    if t == .Light || t == .NervBlueprint {
+        ui.tokens.Theme.Light
+    } else {
+        ui.tokens.Theme.Dark
+    }
+}
+
+pub fn nerv_tokens_for(theme: GuiTheme) -> NervTokens {
+    match theme {
+        // 1995 Broadcast / NERV HQ Command Room (`themes/original.css`)
+        .NervOriginal => NervTokens {
+            name: "ORIGINAL",
+            kanji: "壱九九五",
+            is_light: false,
+            radius: 0.0,
+            bg: ui.Color.from_rgb(0x060405, 1.0),
+            bg_elevated: ui.Color.from_rgb(0x0b0607, 1.0),
+            surface: ui.Color.from_rgb(0x0d0708, 1.0),
+            surface_2: ui.Color.from_rgb(0x160b0c, 1.0),
+            ink: ui.Color.from_rgb(0xf4e8dc, 1.0),
+            ink_strong: ui.Color.from_rgb(0xfff8f0, 1.0),
+            ink_muted: ui.Color.from_rgb(0xf4e8dc, 0.64),
+            ink_subtle: ui.Color.from_rgb(0xf4e8dc, 0.36),
+            accent: ui.Color.from_rgb(0xf08724, 1.0),
+            accent_ink: ui.Color.from_rgb(0x060405, 1.0),
+            accent_soft: ui.Color.from_rgb(0xf08724, 0.14),
+            nominal: ui.Color.from_rgb(0x5ee39b, 1.0),
+            nominal_ink: ui.Color.from_rgb(0x04150c, 1.0),
+            nominal_soft: ui.Color.from_rgb(0x5ee39b, 0.14),
+            warning: ui.Color.from_rgb(0xf5b731, 1.0),
+            warning_ink: ui.Color.from_rgb(0x090602, 1.0),
+            warning_soft: ui.Color.from_rgb(0xf5b731, 0.16),
+            alert: ui.Color.from_rgb(0xe31c18, 1.0),
+            alert_text: ui.Color.from_rgb(0xff564a, 1.0),
+            alert_ink: ui.Color.from_rgb(0xfff6f5, 1.0),
+            alert_soft: ui.Color.from_rgb(0x4a0700, 1.0),
+            border: ui.Color.from_rgb(0xf08724, 0.50),
+            border_strong: ui.Color.from_rgb(0xf08724, 0.88),
+            border_soft: ui.Color.from_rgb(0xf08724, 0.22),
+        },
+        // Rebuild / AAA Wunder Tactical Deck (`themes/wille.css`)
+        .NervWille => NervTokens {
+            name: "WILLE",
+            kanji: "戦艦仕様",
+            is_light: false,
+            radius: 0.0,
+            bg: ui.Color.from_rgb(0x040912, 1.0),
+            bg_elevated: ui.Color.from_rgb(0x081120, 1.0),
+            surface: ui.Color.from_rgb(0x0b1629, 1.0),
+            surface_2: ui.Color.from_rgb(0x10203a, 1.0),
+            ink: ui.Color.from_rgb(0xe4f2ff, 1.0),
+            ink_strong: ui.Color.from_rgb(0xf6fbff, 1.0),
+            ink_muted: ui.Color.from_rgb(0xd0e8ff, 0.66),
+            ink_subtle: ui.Color.from_rgb(0xa0cef5, 0.36),
+            accent: ui.Color.from_rgb(0x38e8ff, 1.0),
+            accent_ink: ui.Color.from_rgb(0x031018, 1.0),
+            accent_soft: ui.Color.from_rgb(0x38e8ff, 0.13),
+            nominal: ui.Color.from_rgb(0x3ef2a5, 1.0),
+            nominal_ink: ui.Color.from_rgb(0x031810, 1.0),
+            nominal_soft: ui.Color.from_rgb(0x3ef2a5, 0.13),
+            warning: ui.Color.from_rgb(0xffb020, 1.0),
+            warning_ink: ui.Color.from_rgb(0x120b02, 1.0),
+            warning_soft: ui.Color.from_rgb(0xffb020, 0.16),
+            alert: ui.Color.from_rgb(0xff3b30, 1.0),
+            alert_text: ui.Color.from_rgb(0xff6259, 1.0),
+            alert_ink: ui.Color.from_rgb(0xffffff, 1.0),
+            alert_soft: ui.Color.from_rgb(0xff3b30, 0.22),
+            border: ui.Color.from_rgb(0x38e8ff, 0.36),
+            border_strong: ui.Color.from_rgb(0x38e8ff, 0.78),
+            border_soft: ui.Color.from_rgb(0x38e8ff, 0.15),
+        },
+        // Tactical FUI / Deep Zinc (`themes/modern.css`)
+        .NervModern => NervTokens {
+            name: "MODERN",
+            kanji: "現代戦術",
+            is_light: false,
+            radius: 0.0,
+            bg: ui.Color.from_rgb(0x09090b, 1.0),
+            bg_elevated: ui.Color.from_rgb(0x111114, 1.0),
+            surface: ui.Color.from_rgb(0x141417, 1.0),
+            surface_2: ui.Color.from_rgb(0x1c1c21, 1.0),
+            ink: ui.Color.from_rgb(0xf4f4f6, 1.0),
+            ink_strong: ui.Color.from_rgb(0xffffff, 1.0),
+            ink_muted: ui.Color.from_rgb(0x9f9fa9, 1.0),
+            ink_subtle: ui.Color.from_rgb(0x5c5c66, 1.0),
+            accent: ui.Color.from_rgb(0xd5b465, 1.0),
+            accent_ink: ui.Color.from_rgb(0x09090b, 1.0),
+            accent_soft: ui.Color.from_rgb(0xd5b465, 0.14),
+            nominal: ui.Color.from_rgb(0x4ade80, 1.0),
+            nominal_ink: ui.Color.from_rgb(0x06140c, 1.0),
+            nominal_soft: ui.Color.from_rgb(0x4ade80, 0.12),
+            warning: ui.Color.from_rgb(0xe5a93c, 1.0),
+            warning_ink: ui.Color.from_rgb(0x09090b, 1.0),
+            warning_soft: ui.Color.from_rgb(0xe5a93c, 0.14),
+            alert: ui.Color.from_rgb(0xe0361c, 1.0),
+            alert_text: ui.Color.from_rgb(0xf25a44, 1.0),
+            alert_ink: ui.Color.from_rgb(0xffffff, 1.0),
+            alert_soft: ui.Color.from_rgb(0xe0361c, 0.18),
+            border: ui.Color.from_rgb(0xffffff, 0.14),
+            border_strong: ui.Color.from_rgb(0xffffff, 0.28),
+            border_soft: ui.Color.from_rgb(0xffffff, 0.08),
+        },
+        // Archival Zero-Chroma (`themes/mono.css`)
+        .NervMono => NervTokens {
+            name: "MONO",
+            kanji: "単色記録",
+            is_light: false,
+            radius: 0.0,
+            bg: ui.Color.from_rgb(0x080808, 1.0),
+            bg_elevated: ui.Color.from_rgb(0x0f0f0f, 1.0),
+            surface: ui.Color.from_rgb(0x131313, 1.0),
+            surface_2: ui.Color.from_rgb(0x1b1b1b, 1.0),
+            ink: ui.Color.from_rgb(0xe8e8e8, 1.0),
+            ink_strong: ui.Color.from_rgb(0xffffff, 1.0),
+            ink_muted: ui.Color.from_rgb(0x969696, 1.0),
+            ink_subtle: ui.Color.from_rgb(0x555555, 1.0),
+            accent: ui.Color.from_rgb(0xf2f2f2, 1.0),
+            accent_ink: ui.Color.from_rgb(0x080808, 1.0),
+            accent_soft: ui.Color.from_rgb(0xffffff, 0.10),
+            nominal: ui.Color.from_rgb(0xcfcfcf, 1.0),
+            nominal_ink: ui.Color.from_rgb(0x080808, 1.0),
+            nominal_soft: ui.Color.from_rgb(0xcfcfcf, 0.10),
+            warning: ui.Color.from_rgb(0xd8d8d8, 1.0),
+            warning_ink: ui.Color.from_rgb(0x080808, 1.0),
+            warning_soft: ui.Color.from_rgb(0xd8d8d8, 0.14),
+            alert: ui.Color.from_rgb(0xffffff, 1.0),
+            alert_text: ui.Color.from_rgb(0xffffff, 1.0),
+            alert_ink: ui.Color.from_rgb(0x080808, 1.0),
+            alert_soft: ui.Color.from_rgb(0xffffff, 0.18),
+            border: ui.Color.from_rgb(0xffffff, 0.20),
+            border_strong: ui.Color.from_rgb(0xffffff, 0.56),
+            border_soft: ui.Color.from_rgb(0xffffff, 0.09),
+        },
+        // Daylight Technical Dossier / Drafting Sheet (`themes/blueprint.css`)
+        .NervBlueprint => NervTokens {
+            name: "BLUEPRINT",
+            kanji: "設計図面",
+            is_light: true,
+            radius: 0.0,
+            bg: ui.Color.from_rgb(0xf3efe6, 1.0),
+            bg_elevated: ui.Color.from_rgb(0xeae4d8, 1.0),
+            surface: ui.Color.from_rgb(0xfbf9f4, 1.0),
+            surface_2: ui.Color.from_rgb(0xede8dc, 1.0),
+            ink: ui.Color.from_rgb(0x1a1917, 1.0),
+            ink_strong: ui.Color.from_rgb(0x0c0b0a, 1.0),
+            ink_muted: ui.Color.from_rgb(0x544f47, 1.0),
+            ink_subtle: ui.Color.from_rgb(0x837c70, 1.0),
+            accent: ui.Color.from_rgb(0x134a8e, 1.0),
+            accent_ink: ui.Color.from_rgb(0xfbf9f4, 1.0),
+            accent_soft: ui.Color.from_rgb(0x134a8e, 0.10),
+            nominal: ui.Color.from_rgb(0x146c43, 1.0),
+            nominal_ink: ui.Color.from_rgb(0xfbf9f4, 1.0),
+            nominal_soft: ui.Color.from_rgb(0x146c43, 0.11),
+            warning: ui.Color.from_rgb(0xa85000, 1.0),
+            warning_ink: ui.Color.from_rgb(0xfbf9f4, 1.0),
+            warning_soft: ui.Color.from_rgb(0xa85000, 0.11),
+            alert: ui.Color.from_rgb(0xc42318, 1.0),
+            alert_text: ui.Color.from_rgb(0xb41d13, 1.0),
+            alert_ink: ui.Color.from_rgb(0xfbf9f4, 1.0),
+            alert_soft: ui.Color.from_rgb(0xc42318, 0.11),
+            border: ui.Color.from_rgb(0x141311, 0.28),
+            border_strong: ui.Color.from_rgb(0x141311, 0.72),
+            border_soft: ui.Color.from_rgb(0x141311, 0.13),
+        },
+        // Clean Light Linear (dtc-intake-agent)
+        .Light => NervTokens {
+            name: "LIGHT",
+            kanji: "",
+            is_light: true,
+            radius: 10.0,
+            bg: ui.Color.from_rgb(0xf3f6fb, 1.0),
+            bg_elevated: ui.Color.from_rgb(0xf8fafd, 1.0),
+            surface: ui.Color.from_rgb(0xffffff, 1.0),
+            surface_2: ui.Color.from_rgb(0xf2f5fb, 1.0),
+            ink: ui.Color.from_rgb(0x1f2023, 1.0),
+            ink_strong: ui.Color.from_rgb(0x0f172a, 1.0),
+            ink_muted: ui.Color.from_rgb(0x5b616e, 1.0),
+            ink_subtle: ui.Color.from_rgb(0x838a96, 1.0),
+            accent: ui.Color.from_rgb(0x2f6fd0, 1.0),
+            accent_ink: ui.Color.from_rgb(0xffffff, 1.0),
+            accent_soft: ui.Color.from_rgb(0xeaf1fc, 1.0),
+            nominal: ui.Color.from_rgb(0x12855f, 1.0),
+            nominal_ink: ui.Color.from_rgb(0xffffff, 1.0),
+            nominal_soft: ui.Color.from_rgb(0xe6f6ef, 1.0),
+            warning: ui.Color.from_rgb(0xb45309, 1.0),
+            warning_ink: ui.Color.from_rgb(0xffffff, 1.0),
+            warning_soft: ui.Color.from_rgb(0xfef3c7, 1.0),
+            alert: ui.Color.from_rgb(0xdc2626, 1.0),
+            alert_text: ui.Color.from_rgb(0xdc2626, 1.0),
+            alert_ink: ui.Color.from_rgb(0xffffff, 1.0),
+            alert_soft: ui.Color.from_rgb(0xfff1f2, 1.0),
+            border: ui.Color.from_rgb(0xe2e6ee, 1.0),
+            border_strong: ui.Color.from_rgb(0xcbd5e1, 1.0),
+            border_soft: ui.Color.from_rgb(0xe8ecf4, 1.0),
+        },
+    }
+}
+
+/// Computes a smooth scrolling UTF-8 marquee slice rotated by `tick` codepoints.
+pub fn marquee_slice(phrase: str, tick: u64, width: u64) -> str {
+    let chars: Vec<str> = []
+    let pos: u64 = 0
+    while pos < phrase.len() {
+        let dec = std.text.decode_char(phrase, pos)
+        let end = pos + dec.len
+        chars.push(phrase[pos..end].clone())
+        pos = end
+    }
+    if chars.is_empty() { return "" }
+    let n = chars.len()
+    let start = tick % n
+    let parts: Vec<str> = Vec.with_capacity(width)
+    for i in 0..width {
+        parts.push(chars[(start + i) % n].clone())
+    }
+    std.text.join(parts, "")
+}
+
+/// Classifies corpus telemetry into two-tier Evangelion alert severity:
+/// - `Critical` (RED ALERT / 非常事態): >= 3 high/critical sessions OR error rate >= 5% OR manual `⌘E` drill
+/// - `Warning` (CAUTION / 注意): any flagged friction sessions or silent thrash
+pub fn classify_telemetry_alert(ins: FrustrationInsights, simulated_critical: bool) -> AlertLevel {
+    if simulated_critical { return .Critical }
+    if ins.frustrated_sessions == 0 && ins.silent_thrash_sessions == 0 {
+        return .None
+    }
+    let err_pct = if ins.total_tool_calls > 0 {
+        (ins.total_tool_errors * 100) / ins.total_tool_calls
+    } else {
+        0
+    }
+    if ins.high_frustration_sessions >= 3 || err_pct >= 5 {
+        return .Critical
+    }
+    .Warning
+}
+
+/// Port of `@mdrbx/nerv-ui` `<StatusStamp />` — sharp double-bordered verdict stamp.
+pub fn draw_nerv_status_stamp<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    tone: TelemetryTone,
+    tok: NervTokens,
+) {
+    let fg = match tone {
+        .Nominal => tok.nominal,
+        .Alert => tok.alert_text,
+        .Warning => tok.warning,
+        .Neutral => tok.accent,
+    }
+    let bg = match tone {
+        .Nominal => tok.nominal_soft,
+        .Alert => tok.alert_soft,
+        .Warning => tok.warning_soft,
+        .Neutral => tok.accent_soft,
+    }
+    let outer_st = v.style(ui.Style {
+        bg: .Some(bg),
+        border: .Some(fg),
+        border_w: 2.0,
+        radius: 0.0,
+        pad: ui.Insets.xy(2.0, 2.0),
+    })
+    let inner_st = v.style(ui.Style {
+        border: .Some(fg),
+        border_w: 1.0,
+        radius: 0.0,
+        pad: ui.Insets.xy(9.0, 3.0),
+    })
+    let txt_st = v.style(ui.Style {
+        color: .Some(fg),
+        font: ui.Font { size_pt: 11.0, face: ui.FACE_BOLD, tabular_digits: true },
+    })
+    v.row(key, ui.Box { w: .Hug, style: outer_st }) { mut v =>
+        v.row("in", ui.Box { w: .Hug, style: inner_st }) { mut v =>
+            v.text("t", label, txt_st)
+        }
+    }
+}
+
+/// Port of `@mdrbx/nerv-ui` `<LevelBars />` — 10-segment discrete telemetry meter.
+pub fn draw_nerv_level_bars<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    pct: u64,
+    tok: NervTokens,
+) {
+    let lit = if pct >= 100 { 10 } else { (pct + 5) / 10 }
+    let off_st = v.style(ui.Style { bg: .Some(tok.border_soft), radius: 0.0 })
+    let nom_st = v.style(ui.Style { bg: .Some(tok.nominal), radius: 0.0 })
+    let warn_st = v.style(ui.Style { bg: .Some(tok.warning), radius: 0.0 })
+    let alert_st = v.style(ui.Style { bg: .Some(tok.alert), radius: 0.0 })
+
+    v.row(key, ui.Box { w: .Hug, align: .Center, gap: 2.0 }) { mut v =>
+        for i in 0..10 {
+            let active = i < lit
+            let st = if !active {
+                off_st
+            } else if pct < 50 {
+                alert_st
+            } else if pct < 80 {
+                warn_st
+            } else {
+                nom_st
+            }
+            v.rect("b${i}", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 12.0 }, style: st })
+        }
+    }
+}
+
+@derive(Copy)
+pub struct HazardTapeSpec {
+    pub width: f32
+    pub height: f32
+    pub tick: u64
+    pub reverse: bool
+    pub stripe_color: ui.Color
+    pub bg_color: ui.Color
+}
+
+/// Renders crisp 45°-angled diagonal Evangelion hazard stripes (`/////`) directly on
+/// Metal GPU via `ui.canvas.Ctx.tri_solid`.
+pub fn draw_hazard_tape<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    spec: HazardTapeSpec,
+) {
+    let bg_st = v.style(ui.Style { bg: .Some(spec.bg_color), radius: 0.0 })
+    let w = spec.width
+    let h = spec.height
+    let ink = spec.stripe_color
+    let rev = spec.reverse
+    let tick = spec.tick
+
+    v.canvas_static_styled(key, ui.Size { w, h }, bg_st) { mut c =>
+        c.set_clip(ui.Rect.new(0.0, 0.0, w, h))
+        let pitch: f32 = 28.0
+        let stripe_w: f32 = 14.0
+        let skew: f32 = h * 1.15
+        let phase: f32 = (tick % 8).to_f32() * 3.5
+        let shift: f32 = if rev { -phase } else { phase }
+        let x: f32 = -pitch - skew + shift
+        let emitted: u64 = 0
+        while x < (w + pitch) && emitted < 46 {
+            let bl = ui.canvas.Pt { x, y: h }
+            let br = ui.canvas.Pt { x: x + stripe_w, y: h }
+            let tl = ui.canvas.Pt { x: x + skew, y: 0.0 }
+            let tr = ui.canvas.Pt { x: x + skew + stripe_w, y: 0.0 }
+            c.tri_solid(bl, br, tr, ink, 0u32)
+            c.tri_solid(bl, tr, tl, ink, 0u32)
+            x += pitch
+            emitted += 1
+        }
+    }
+}
+
+priv struct MagiSlab {
+    key: str
+    node_name: str
+    role: str
+    verdict: str
+    tone: TelemetryTone
+}
+
+priv fn draw_magi_node_slab<Msg>(
+    mut v: ui.View<Msg>,
+    slab: MagiSlab,
+    tok: NervTokens,
+) {
+    let accent_c = match slab.tone {
+        .Nominal => tok.nominal,
+        .Alert => tok.alert,
+        .Warning => tok.warning,
+        .Neutral => tok.accent,
+    }
+    let text_c = match slab.tone {
+        .Nominal => tok.nominal,
+        .Alert => tok.alert_text,
+        .Warning => tok.warning,
+        .Neutral => tok.ink_strong,
+    }
+    let fill_c = match slab.tone {
+        .Nominal => tok.nominal_soft,
+        .Alert => tok.alert_soft,
+        .Warning => tok.warning_soft,
+        .Neutral => tok.surface,
+    }
+
+    let plate_st = v.style(ui.Style {
+        bg: .Some(fill_c),
+        border: .Some(accent_c),
+        border_w: 1.0,
+        radius: 0.0,
+        pad: ui.Insets.xy(10.0, 6.0),
+    })
+    let bar_st = v.style(ui.Style { bg: .Some(accent_c), radius: 0.0 })
+    let hdr_st = v.style(ui.Style {
+        color: .Some(tok.ink_strong),
+        font: ui.Font { size_pt: 10.5, face: ui.FACE_BOLD },
+    })
+    let role_st = v.style(ui.Style {
+        color: .Some(tok.ink_muted),
+        font: ui.Font { size_pt: 9.5, face: ui.FACE_MONO },
+    })
+    let val_st = v.style(ui.Style {
+        color: .Some(text_c),
+        font: ui.Font { size_pt: 11.0, face: ui.FACE_BOLD, tabular_digits: true },
+    })
+
+    v.row(slab.key, ui.Box { w: .Fill, align: .Center, gap: 8.0, style: plate_st }) { mut v =>
+        v.rect("bar", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 26.0 }, style: bar_st })
+        v.col("meta", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+            v.row("top", ui.Box { align: .Center, justify: .SpaceBetween, gap: 6.0 }) { mut v =>
+                v.text("n", slab.node_name, hdr_st)
+                v.text("r", slab.role, role_st)
+            }
+            v.text("v", slab.verdict, val_st)
+        }
+    }
+}
+
+/// Port of `@mdrbx/nerv-ui` `<AlertFlash />` — kinetic Evangelion CAUTION (amber) or
+/// RED ALERT (crimson) screen with counter-scrolling 45° GPU hazard stripes,
+/// pulsing `注意` / `非常事態` kanji plates (~1.6 Hz WCAG safe), and scrolling marquee.
+pub fn draw_nerv_alert_marquee(
+    mut v: ui.View<GuiMsg>,
+    ins: FrustrationInsights,
+    level: AlertLevel,
+    simulated: bool,
+    tick: u64,
+    tok: NervTokens,
+    kt: ui.tokens.Theme,
+) {
+    let is_crit = level == .Critical
+    let pulse_on = ((tick / 8) % 2) == 0
+
+    let primary_c = if is_crit { tok.alert } else { tok.warning }
+    let soft_c = if is_crit { tok.alert_soft } else { tok.warning_soft }
+    let fg_on_solid = if is_crit { tok.alert_ink } else { tok.warning_ink }
+    let fg_on_soft = if is_crit { tok.alert_text } else { tok.warning }
+
+    let band_bg = if pulse_on { primary_c } else { soft_c }
+    let band_fg = if pulse_on { fg_on_solid } else { fg_on_soft }
+    let stamp_bg = if pulse_on { tok.bg } else { primary_c }
+    let stamp_fg = if pulse_on { fg_on_soft } else { fg_on_solid }
+
+    let kanji_lbl = if is_crit { "非常事態" } else { "注意" }
+    let priority_lbl = if is_crit { "PRIORITY AAA // RED ALERT" } else { "PRIORITY B // CAUTION WARNING" }
+    let flagged = ins.frustrated_sessions
+    let errs = ins.total_tool_errors
+    let phrase = if is_crit {
+        "▲ RED ALERT   //   EMERGENCY   //   非常事態   //   PATTERN: RED   //   ${flagged} FLAGGED · ${errs} TOOL ERRORS   //   "
+    } else {
+        "▲ WARNING   //   CAUTION   //   注意   //   PATTERN: AMBER   //   ${flagged} FLAGGED · ${errs} TOOL ERRORS   //   "
+    }
+    let scroll_text = marquee_slice(phrase, tick, 74)
+    let code_lbl = if simulated && flagged == 0 {
+        "CODE: 601 // RED ALERT DRILL · ⌘E TO CLEAR"
+    } else if is_crit {
+        "CODE: 601 // ${ins.high_frustration_sessions} HIGH FRICTION · ${ins.silent_thrash_sessions} SILENT THRASH"
+    } else {
+        "CODE: 302 // ${flagged} FLAGGED SESSION(S) · ${errs} TOOL ERRORS"
+    }
+
+    let meta_st = v.style(ui.Style { bg: .Some(tok.bg), pad: ui.Insets.xy(14.0, 4.0) })
+    let kanji_plate_st = v.style(ui.Style {
+        bg: .Some(stamp_bg),
+        border: .Some(primary_c),
+        border_w: 1.5,
+        radius: 0.0,
+        pad: ui.Insets.xy(7.0, 2.0),
+    })
+    let kanji_txt_st = v.style(ui.Style { color: .Some(stamp_fg), font: ui.Font { size_pt: 10.5, face: ui.FACE_BOLD } })
+    let tag_st = v.style(ui.Style { color: .Some(fg_on_soft), font: ui.Font { size_pt: 10.0, face: ui.FACE_BOLD, tabular_digits: true } })
+    let code_st = v.style(ui.Style { color: .Some(tok.ink_muted), font: ui.Font { size_pt: 10.0, face: ui.FACE_MONO, tabular_digits: true } })
+    let band_st = v.style(ui.Style {
+        bg: .Some(band_bg),
+        border: .Some(primary_c),
+        border_w: 1.5,
+        radius: 0.0,
+        pad: ui.Insets.xy(10.0, 5.0),
+    })
+    let side_stamp_st = v.style(ui.Style {
+        bg: .Some(stamp_bg),
+        border: .Some(band_fg),
+        border_w: 1.5,
+        radius: 0.0,
+        pad: ui.Insets.xy(8.0, 2.0),
+    })
+    let side_txt_st = v.style(ui.Style { color: .Some(stamp_fg), font: ui.Font { size_pt: 11.0, face: ui.FACE_BOLD } })
+    let marquee_txt_st = v.style(ui.Style { color: .Some(band_fg), font: ui.Font { size_pt: 14.0, face: ui.FACE_BOLD, tabular_digits: true } })
+
+    v.col("nerv_alert_flash", ui.Box { gap: 0.0 }) { mut v =>
+        draw_hazard_tape(
+            mut v,
+            "hz_top",
+            HazardTapeSpec {
+                width: 1044.0,
+                height: 10.0,
+                tick,
+                reverse: false,
+                stripe_color: primary_c,
+                bg_color: tok.bg,
+            },
+        )
+        v.row("af_meta", ui.Box { align: .Center, justify: .SpaceBetween, gap: 10.0, style: meta_st }) { mut v =>
+            v.row("af_ml", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                v.row("af_kp", ui.Box { w: .Hug, style: kanji_plate_st }) { mut v =>
+                    v.text("af_kt", kanji_lbl, kanji_txt_st)
+                }
+                v.text("af_tag", priority_lbl, tag_st)
+                v.text("af_code", code_lbl, code_st)
+            }
+            v.row("af_mr", ui.Box { w: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                ui.kit.button(mut v, "af_go", "VIEW FLAGGED ▲", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, kt, .SetNav { nav: .Friction })
+                ui.kit.button(mut v, "af_dis", "DISMISS", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, kt, .DismissAlert)
+            }
+        }
+        v.row("af_band", ui.Box { align: .Center, justify: .SpaceBetween, gap: 10.0, style: band_st }) { mut v =>
+            v.row("af_sl", ui.Box { w: .Hug, style: side_stamp_st }) { mut v =>
+                v.text("af_slt", kanji_lbl, side_txt_st)
+            }
+            v.text("af_scroll", scroll_text, marquee_txt_st)
+            v.row("af_sr", ui.Box { w: .Hug, style: side_stamp_st }) { mut v =>
+                v.text("af_srt", kanji_lbl, side_txt_st)
+            }
+        }
+        draw_hazard_tape(
+            mut v,
+            "hz_bot",
+            HazardTapeSpec {
+                width: 1044.0,
+                height: 10.0,
+                tick,
+                reverse: true,
+                stripe_color: primary_c,
+                bg_color: tok.bg,
+            },
+        )
+    }
+}
+
+/// Port of `@mdrbx/nerv-ui` `MagiConsensusBlock` + `<AlertFlash />` + `<LevelBars />`
+/// wired to live agent session friction, tool error, and silent-thrash telemetry.
+pub fn draw_nerv_magi_console(
+    mut v: ui.View<GuiMsg>,
+    ins: FrustrationInsights,
+    alert_level: AlertLevel,
+    simulated: bool,
+    tick: u64,
+    tok: NervTokens,
+    kt: ui.tokens.Theme,
+) {
+    let smooth = if ins.total_sessions > ins.frustrated_sessions { ins.total_sessions - ins.frustrated_sessions } else { 0 }
+    let sync_pct: u64 = if ins.total_sessions > 0 { ((smooth * 100) / ins.total_sessions).to_u64() } else { 100 }
+    let err_pct: i64 = if ins.total_tool_calls > 0 { (ins.total_tool_errors * 100) / ins.total_tool_calls } else { 0 }
+
+    let m_tone = if ins.high_frustration_sessions >= 3 || simulated { TelemetryTone.Alert } else if ins.frustrated_sessions > 0 { TelemetryTone.Warning } else { TelemetryTone.Nominal }
+    let b_tone = if err_pct >= 5 || ins.silent_thrash_sessions >= 5 { TelemetryTone.Alert } else if ins.total_tool_errors > 0 { TelemetryTone.Warning } else { TelemetryTone.Nominal }
+    let c_tone = if sync_pct < 70 { TelemetryTone.Alert } else if sync_pct < 90 { TelemetryTone.Warning } else { TelemetryTone.Nominal }
+
+    let accepted: u64 = 0
+    let rejected: u64 = 0
+    if m_tone == .Nominal { accepted += 1 } else if m_tone == .Alert { rejected += 1 }
+    if b_tone == .Nominal { accepted += 1 } else if b_tone == .Alert { rejected += 1 }
+    if c_tone == .Nominal { accepted += 1 } else if c_tone == .Alert { rejected += 1 }
+
+    let verdict_txt = if rejected > 0 { "REFUSED (${accepted}/3)" } else if accepted >= 2 { "APPROVED (${accepted}/3)" } else { "CAUTION (${accepted}/3)" }
+    let verdict_tone = if rejected > 0 { TelemetryTone.Alert } else if accepted >= 2 { TelemetryTone.Nominal } else { TelemetryTone.Warning }
+
+    if alert_level != .None {
+        draw_nerv_alert_marquee(mut v, ins, alert_level, simulated, tick, tok, kt)
+    }
+
+    let deck_st = v.style(ui.Style { bg: .Some(tok.bg_elevated), pad: ui.Insets.xy(16.0, 9.0) })
+    let lbl_st = v.style(ui.Style { color: .Some(tok.accent), font: ui.Font { size_pt: 10.0, face: ui.FACE_BOLD, tabular_digits: true } })
+    let pct_st = v.style(ui.Style { color: .Some(tok.ink_strong), font: ui.Font { size_pt: 11.5, face: ui.FACE_MONO, tabular_digits: true } })
+
+    v.row("magi_deck", ui.Box { align: .Center, justify: .SpaceBetween, gap: 12.0, style: deck_st }) { mut v =>
+        v.row("magi_slabs", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+            let m_txt = if simulated { "▲ REFUSED · DRILL" } else if ins.high_frustration_sessions > 0 { "▲ ${ins.high_frustration_sessions} HIGH FRICTION" } else if ins.frustrated_sessions > 0 { "◆ ${ins.frustrated_sessions} FLAGGED" } else { "● NOMINAL · 0 FLAGGED" }
+            let b_txt = if ins.silent_thrash_sessions > 0 { "▲ ${ins.silent_thrash_sessions} THRASH · ${ins.total_tool_errors} ERR" } else { "● ${ins.total_tool_errors}/${ins.total_tool_calls} ERR" }
+            let c_txt = if sync_pct < 90 { "◆ SYNC ${sync_pct}% · ${fmt_usd(ins.total_cost_usd)}" } else { "● SYNC ${sync_pct}% · ${fmt_usd(ins.total_cost_usd)}" }
+
+            draw_magi_node_slab(mut v, MagiSlab { key: "m1", node_name: "MELCHIOR-1", role: "FRICTION", verdict: move m_txt, tone: m_tone }, tok)
+            draw_magi_node_slab(mut v, MagiSlab { key: "m2", node_name: "BALTHASAR-2", role: "TOOL TRACE", verdict: move b_txt, tone: b_tone }, tok)
+            draw_magi_node_slab(mut v, MagiSlab { key: "m3", node_name: "CASPER-3", role: "SYNC / SPEND", verdict: move c_txt, tone: c_tone }, tok)
+        }
+        v.row("magi_right", ui.Box { w: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+            v.col("magi_sync", ui.Box { w: .Hug, gap: 3.0 }) { mut v =>
+                v.row("ms_h", ui.Box { align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
+                    v.text("ms_l", "SYNC RATIO", lbl_st)
+                    v.text("ms_p", "${sync_pct}%", pct_st)
+                }
+                draw_nerv_level_bars(mut v, "ms_bars", sync_pct, tok)
+            }
+            draw_nerv_status_stamp(mut v, "magi_stamp", verdict_txt, verdict_tone, tok)
+        }
+    }
+}

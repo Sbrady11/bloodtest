@@ -143,7 +143,71 @@ pub fn browser_html() -> str {
     --font-active: var(--font-mono);
   }
 
-  /* Razor-sharp tactical geometry in NERV worlds */
+  /* NERV MONO Archival Zero-Chroma (mdrbx/nerv-ui mono) */
+  :root[data-theme="nerv-mono"] {
+    color-scheme: dark;
+    --surface: #131313;
+    --panel: #131313;
+    --panel-strong: #1b1b1b;
+    --subtle: rgba(255, 255, 255, 0.04);
+    --hover: rgba(255, 255, 255, 0.07);
+    --ink: #e8e8e8;
+    --ink-strong: #ffffff;
+    --ink-2: #969696;
+    --ink-3: #555555;
+    --line: rgba(255, 255, 255, 0.22);
+    --line-soft: rgba(255, 255, 255, 0.10);
+    --line-strong: rgba(255, 255, 255, 0.56);
+    --chrome: #f2f2f2;
+    --chrome-hover: #ffffff;
+    --chrome-ink: #080808;
+    --accent: #f2f2f2;
+    --accent-soft: rgba(255, 255, 255, 0.10);
+    --positive: #cfcfcf;
+    --positive-soft: rgba(207, 207, 207, 0.12);
+    --notice: #d8d8d8;
+    --notice-soft: rgba(216, 216, 216, 0.14);
+    --alert: #ffffff;
+    --alert-soft: rgba(255, 255, 255, 0.18);
+    --body-bg: #080808;
+    --topnav-bg: rgba(15, 15, 15, 0.94);
+    --input-bg: #1b1b1b;
+    --font-active: var(--font-mono);
+  }
+
+  /* NERV BLUEPRINT Technical Drafting Sheet (mdrbx/nerv-ui blueprint) */
+  :root[data-theme="nerv-blueprint"] {
+    color-scheme: light;
+    --surface: #fbf9f4;
+    --panel: #fbf9f4;
+    --panel-strong: #ede8dc;
+    --subtle: rgba(19, 74, 142, 0.06);
+    --hover: rgba(19, 74, 142, 0.09);
+    --ink: #1a1917;
+    --ink-strong: #0c0b0a;
+    --ink-2: #544f47;
+    --ink-3: #837c70;
+    --line: rgba(20, 19, 17, 0.28);
+    --line-soft: rgba(20, 19, 17, 0.14);
+    --line-strong: rgba(20, 19, 17, 0.72);
+    --chrome: #134a8e;
+    --chrome-hover: #1d5cab;
+    --chrome-ink: #fbf9f4;
+    --accent: #134a8e;
+    --accent-soft: rgba(19, 74, 142, 0.10);
+    --positive: #146c43;
+    --positive-soft: rgba(20, 108, 67, 0.11);
+    --notice: #a85000;
+    --notice-soft: rgba(168, 80, 0, 0.12);
+    --alert: #c42318;
+    --alert-soft: rgba(196, 35, 24, 0.12);
+    --body-bg: #f3efe6;
+    --topnav-bg: rgba(234, 228, 216, 0.94);
+    --input-bg: #fbf9f4;
+    --font-active: var(--font-mono);
+  }
+
+  /* Razor-sharp tactical geometry + subtle CRT scanlines in NERV worlds */
   :root[data-theme^="nerv"] * { border-radius: 0 !important; }
   :root[data-theme^="nerv"] .btn.primary,
   :root[data-theme^="nerv"] .toast { color: var(--chrome-ink); }
@@ -152,7 +216,109 @@ pub fn browser_html() -> str {
   :root[data-theme^="nerv"] .field textarea,
   :root[data-theme^="nerv"] .search-input,
   :root[data-theme^="nerv"] .select { background: var(--input-bg); color: var(--ink); }
-  :root[data-theme^="nerv"] .brand-mark { background: #1c080a; color: var(--accent); border: 1px solid var(--line-strong); }
+  :root[data-theme^="nerv"] .brand-mark { background: #1c080a; color: var(--accent); border: 1.5px solid var(--line-strong); }
+  :root[data-theme="nerv-blueprint"] .brand-mark { background: #134a8e; color: #fbf9f4; }
+  :root[data-theme="nerv"] body::after,
+  :root[data-theme="nerv-wille"] body::after,
+  :root[data-theme="nerv-modern"] body::after,
+  :root[data-theme="nerv-mono"] body::after {
+    content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 90;
+    background: repeating-linear-gradient(0deg, rgba(0,0,0,0.0) 0px, rgba(0,0,0,0.0) 2px, rgba(0,0,0,0.14) 3px);
+  }
+
+  /* Authentic @mdrbx/nerv-ui v2.0 Console: AlertFlash Marquee + MAGI Triad + LevelBars + StatusStamp */
+  .nerv-console { display: none; flex: none; width: 100%; border-bottom: 1.5px solid var(--line-strong); background: var(--panel); }
+  :root[data-theme^="nerv"] .nerv-console { display: block; }
+
+  @keyframes nervHazardFwd { from { background-position: 0 0; } to { background-position: 39.6px 0; } }
+  @keyframes nervHazardRev { from { background-position: 39.6px 0; } to { background-position: 0 0; } }
+  @keyframes nervMarqueeScroll { from { transform: translateX(0); } to { transform: translateX(-50%); } }
+  @keyframes nervPulseBand { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0.78; } }
+
+  .nerv-alert-flash { display: none; width: 100%; --af-c: var(--alert); --af-soft: var(--alert-soft); --af-ink: var(--chrome-ink); }
+  .nerv-alert-flash.show { display: block; }
+  .nerv-alert-flash.warn { --af-c: var(--notice); --af-soft: var(--notice-soft); --af-ink: #090602; }
+
+  .nerv-hazard {
+    height: 10px; width: 100%;
+    background-image: repeating-linear-gradient(-45deg, var(--af-c) 0 14px, transparent 14px 28px);
+    background-size: 39.6px 10px;
+  }
+  .nerv-hazard.fwd { animation: nervHazardFwd 0.65s linear infinite; }
+  .nerv-hazard.rev { animation: nervHazardRev 0.65s linear infinite; }
+
+  .nerv-af-meta {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 5px 18px; background: var(--surface); border-bottom: 1px solid var(--line-soft);
+    font: 600 11px var(--font-mono);
+  }
+  .nerv-af-ml, .nerv-af-mr { display: flex; align-items: center; gap: 10px; }
+  .nerv-kanji-plate {
+    display: inline-block; padding: 2px 8px; border: 1.5px solid var(--af-c);
+    background: var(--af-c); color: var(--af-ink); font-weight: 800; letter-spacing: 0.08em;
+    animation: nervPulseBand 1.2s steps(2, end) infinite;
+  }
+  .nerv-af-prio { color: var(--af-c); font-weight: 700; letter-spacing: 0.08em; }
+  .nerv-af-code { color: var(--ink-2); }
+
+  .nerv-af-band {
+    display: flex; align-items: center; gap: 10px; padding: 5px 12px;
+    background: var(--af-c); color: var(--af-ink); border-top: 1.5px solid var(--af-c); border-bottom: 1.5px solid var(--af-c);
+    overflow: hidden;
+  }
+  .nerv-af-stamp {
+    flex: none; padding: 2px 8px; border: 1.5px solid var(--af-ink); background: var(--surface); color: var(--af-c);
+    font: 800 11px var(--font-mono); letter-spacing: 0.1em;
+  }
+  .nerv-marquee-viewport { flex: 1; overflow: hidden; white-space: nowrap; }
+  .nerv-marquee-track {
+    display: inline-block; white-space: nowrap;
+    font: 800 13.5px var(--font-mono); letter-spacing: 0.06em;
+    animation: nervMarqueeScroll 18s linear infinite;
+  }
+
+  .nerv-magi-deck {
+    max-width: 1320px; margin: 0 auto; padding: 10px 20px;
+    display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+  }
+  .nerv-magi-slabs { flex: 1; display: grid; grid-template-columns: repeat(3, minmax(180px, 1fr)); gap: 10px; min-width: 0; }
+  .magi-slab {
+    display: flex; align-items: center; gap: 9px; padding: 7px 11px;
+    border: 1px solid var(--line-strong); background: var(--surface);
+  }
+  .magi-slab.nom { border-color: var(--positive); background: var(--positive-soft); }
+  .magi-slab.warn { border-color: var(--notice); background: var(--notice-soft); }
+  .magi-slab.crit { border-color: var(--alert); background: var(--alert-soft); }
+  .magi-bar { width: 3px; height: 28px; flex: none; background: var(--accent); }
+  .magi-slab.nom .magi-bar { background: var(--positive); }
+  .magi-slab.warn .magi-bar { background: var(--notice); }
+  .magi-slab.crit .magi-bar { background: var(--alert); }
+  .magi-meta { flex: 1; min-width: 0; }
+  .magi-top { display: flex; justify-content: space-between; gap: 6px; font: 700 10.5px var(--font-mono); color: var(--ink-strong); }
+  .magi-role { color: var(--ink-2); font-weight: 500; }
+  .magi-val { font: 700 11.5px var(--font-mono); margin-top: 2px; color: var(--ink-strong); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .magi-slab.nom .magi-val { color: var(--positive); }
+  .magi-slab.warn .magi-val { color: var(--notice); }
+  .magi-slab.crit .magi-val { color: var(--alert); }
+
+  .nerv-magi-right { display: flex; align-items: center; gap: 12px; flex: none; }
+  .nerv-sync-box { display: flex; flex-direction: column; gap: 4px; }
+  .nerv-sync-hdr { display: flex; justify-content: space-between; gap: 10px; font: 700 10px var(--font-mono); color: var(--accent); letter-spacing: 0.08em; }
+  .nerv-sync-hdr strong { color: var(--ink-strong); }
+  .nerv-lvl-bars { display: flex; gap: 2px; }
+  .nerv-lvl-seg { width: 7px; height: 13px; background: var(--line-soft); }
+  .nerv-lvl-seg.nom { background: var(--positive); }
+  .nerv-lvl-seg.warn { background: var(--notice); }
+  .nerv-lvl-seg.crit { background: var(--alert); }
+
+  .nerv-stamp {
+    padding: 2px; border: 2px solid var(--accent); background: var(--accent-soft);
+    font: 800 11px var(--font-mono); letter-spacing: 0.08em; color: var(--accent);
+  }
+  .nerv-stamp > span { display: block; padding: 3px 9px; border: 1px solid currentColor; }
+  .nerv-stamp.nom { border-color: var(--positive); background: var(--positive-soft); color: var(--positive); }
+  .nerv-stamp.warn { border-color: var(--notice); background: var(--notice-soft); color: var(--notice); }
+  .nerv-stamp.crit { border-color: var(--alert); background: var(--alert-soft); color: var(--alert); }
 
   * { box-sizing: border-box; }
   html { min-width: 320px; height: 100%; }
@@ -506,6 +672,34 @@ pub fn browser_html() -> str {
   </div>
 </header>
 
+<!-- @mdrbx/nerv-ui v2.0 Evangelion MAGI Console (only rendered in NERV worlds) -->
+<section class="nerv-console" id="nervConsole" aria-label="NERV MAGI Telemetry Console">
+  <div class="nerv-alert-flash" id="nervAlert">
+    <div class="nerv-hazard fwd"></div>
+    <div class="nerv-af-meta">
+      <div class="nerv-af-ml">
+        <span class="nerv-kanji-plate" id="nervKanji">非常事態</span>
+        <span class="nerv-af-prio" id="nervPrio">PRIORITY AAA // RED ALERT</span>
+        <span class="nerv-af-code" id="nervCode">CODE: 601</span>
+      </div>
+      <div class="nerv-af-mr">
+        <button class="btn sm" id="nervViewFlagged">VIEW FLAGGED ▲</button>
+        <button class="btn sm" id="nervDrillBtn" title="Toggle Red Alert Drill (E)">DRILL</button>
+        <button class="btn sm ghost" id="nervDismissBtn">DISMISS</button>
+      </div>
+    </div>
+    <div class="nerv-af-band">
+      <span class="nerv-af-stamp" id="nervStampL">非常事態</span>
+      <div class="nerv-marquee-viewport">
+        <div class="nerv-marquee-track" id="nervMarqueeTrack"></div>
+      </div>
+      <span class="nerv-af-stamp" id="nervStampR">非常事態</span>
+    </div>
+    <div class="nerv-hazard rev"></div>
+  </div>
+  <div class="nerv-magi-deck" id="nervMagiDeck"></div>
+</section>
+
 <main>
   <!-- TAB 1: ACTIONS -->
   <section class="view active" id="view-actions">
@@ -622,11 +816,88 @@ const CHEVRON_SVG = '<svg class="ic ic-sm" viewBox="0 0 16 16"><path d="M6 3.5L1
 let insightsCache = null;
 let selectedSessionId = null;
 const THEMES = [
-  { id: 'light', label: 'Light' },
-  { id: 'nerv', label: 'NERV 壱九九五' },
-  { id: 'nerv-wille', label: 'WILLE 戦艦' },
-  { id: 'nerv-modern', label: 'MODERN 戦術' },
+  { id: 'light', label: 'Light', kanji: '' },
+  { id: 'nerv', label: 'NERV 壱九九五', kanji: '壱九九五' },
+  { id: 'nerv-wille', label: 'WILLE 戦艦', kanji: '戦艦仕様' },
+  { id: 'nerv-modern', label: 'MODERN 戦術', kanji: '現代戦術' },
+  { id: 'nerv-mono', label: 'MONO 単色', kanji: '単色記録' },
+  { id: 'nerv-blueprint', label: 'BLUEPRINT 設計', kanji: '設計図面' },
 ];
+let nervDismissed = false;
+let nervDrill = false;
+function renderNervConsole(ins) {
+  if (!ins) return;
+  const total = ins.total_sessions || 0;
+  const flagged = ins.frustrated_sessions || 0;
+  const high = ins.high_frustration_sessions || 0;
+  const thrash = ins.silent_thrash_sessions || 0;
+  const errs = ins.total_tool_errors || 0;
+  const calls = ins.total_tool_calls || 0;
+  const errPct = calls > 0 ? Math.round((errs * 100) / calls) : 0;
+  const smooth = Math.max(0, total - flagged);
+  const syncPct = total > 0 ? Math.round((smooth * 100) / total) : 100;
+
+  // AlertFlash severity classification
+  const alertEl = $('#nervAlert');
+  let level = 'none';
+  if (!nervDismissed) {
+    if (nervDrill || high >= 3 || errPct >= 5) level = 'crit';
+    else if (flagged > 0 || thrash > 0) level = 'warn';
+  }
+  alertEl.classList.toggle('show', level !== 'none');
+  alertEl.classList.toggle('warn', level === 'warn');
+
+  if (level !== 'none') {
+    const isCrit = level === 'crit';
+    const kanji = isCrit ? '非常事態' : '注意';
+    $('#nervKanji').textContent = kanji;
+    $('#nervStampL').textContent = kanji;
+    $('#nervStampR').textContent = kanji;
+    $('#nervPrio').textContent = isCrit ? 'PRIORITY AAA // RED ALERT' : 'PRIORITY B // CAUTION WARNING';
+    $('#nervCode').textContent = nervDrill && flagged === 0
+      ? 'CODE: 601 // RED ALERT DRILL (E TO CLEAR)'
+      : isCrit
+        ? `CODE: 601 // ${high} HIGH FRICTION · ${thrash} SILENT THRASH · ${errs} TOOL ERRORS`
+        : `CODE: 302 // ${flagged} FLAGGED SESSION(S) · ${errs} TOOL ERRORS`;
+    const phrase = isCrit
+      ? `▲ RED ALERT  //  EMERGENCY  //  非常事態  //  PATTERN: RED  //  ${flagged} FLAGGED SESSIONS  //  ${errs} TOOL ERRORS  //  `
+      : `▲ WARNING  //  CAUTION  //  注意  //  PATTERN: AMBER  //  ${flagged} FLAGGED SESSIONS  //  ${errs} TOOL ERRORS  //  `;
+    $('#nervMarqueeTrack').textContent = phrase.repeat(4);
+  }
+
+  // MAGI Consensus Triad (MELCHIOR-1, BALTHASAR-2, CASPER-3)
+  const mTone = (high >= 3 || nervDrill) ? 'crit' : (flagged > 0 ? 'warn' : 'nom');
+  const bTone = (errPct >= 5 || thrash >= 5) ? 'crit' : (errs > 0 ? 'warn' : 'nom');
+  const cTone = syncPct < 70 ? 'crit' : (syncPct < 90 ? 'warn' : 'nom');
+  const tones = [mTone, bTone, cTone];
+  const acc = tones.filter(x => x === 'nom').length;
+  const rej = tones.filter(x => x === 'crit').length;
+  const stampTone = rej > 0 ? 'crit' : (acc >= 2 ? 'nom' : 'warn');
+  const stampLabel = rej > 0 ? `REFUSED (${acc}/3)` : (acc >= 2 ? `APPROVED (${acc}/3)` : `CAUTION (${acc}/3)`);
+
+  const mVal = nervDrill ? '▲ REFUSED · DRILL' : (high > 0 ? `▲ ${high} HIGH FRICTION` : (flagged > 0 ? `◆ ${flagged} FLAGGED` : '● NOMINAL · 0 FLAGGED'));
+  const bVal = thrash > 0 ? `▲ ${thrash} THRASH · ${errs} ERR` : `● ${errs}/${calls} TOOL ERR`;
+  const cVal = `SYNC ${syncPct}% · $${Number(ins.total_cost_usd || 0).toFixed(2)}`;
+
+  const lit = syncPct >= 100 ? 10 : Math.floor((syncPct + 5) / 10);
+  const segTone = syncPct < 50 ? 'crit' : (syncPct < 80 ? 'warn' : 'nom');
+  const barsHtml = Array.from({ length: 10 }, (_, i) => `<span class="nerv-lvl-seg ${i < lit ? segTone : ''}"></span>`).join('');
+
+  $('#nervMagiDeck').innerHTML = `
+    <div class="nerv-magi-slabs">
+      <div class="magi-slab ${mTone}"><div class="magi-bar"></div><div class="magi-meta"><div class="magi-top"><span>MELCHIOR-1</span><span class="magi-role">FRICTION</span></div><div class="magi-val">${esc(mVal)}</div></div></div>
+      <div class="magi-slab ${bTone}"><div class="magi-bar"></div><div class="magi-meta"><div class="magi-top"><span>BALTHASAR-2</span><span class="magi-role">TOOL TRACE</span></div><div class="magi-val">${esc(bVal)}</div></div></div>
+      <div class="magi-slab ${cTone}"><div class="magi-bar"></div><div class="magi-meta"><div class="magi-top"><span>CASPER-3</span><span class="magi-role">SYNC / SPEND</span></div><div class="magi-val">${esc(cVal)}</div></div></div>
+    </div>
+    <div class="nerv-magi-right">
+      <div class="nerv-sync-box">
+        <div class="nerv-sync-hdr"><span>SYNC RATIO</span><strong>${syncPct}%</strong></div>
+        <div class="nerv-lvl-bars">${barsHtml}</div>
+      </div>
+      <div class="nerv-stamp ${stampTone}"><span>${stampLabel}</span></div>
+    </div>
+  `;
+}
 let currentTheme = localStorage.getItem('bloodtest_theme') || '';
 function applyTheme(id, persist) {
   const found = THEMES.find(t => t.id === id) || THEMES[0];
@@ -847,6 +1118,7 @@ window.jumpToFilter = function({ mode = '', query = '' }) {
 async function loadInsights() {
   const ins = await api('/api/sessions/insights?limit=12');
   insightsCache = ins;
+  renderNervConsole(ins);
 
   const totalMB = (ins.total_bytes / 1048576).toFixed(1);
   const errPct = ins.total_tool_calls ? ((ins.total_tool_errors * 100) / ins.total_tool_calls).toFixed(1) : '0.0';
@@ -1214,17 +1486,21 @@ async function runMemSearch() {
 // ⌘K Search
 function openPowerbar() { $('#powerbar').classList.add('show'); $('#pbInput').value = ''; $('#pbInput').focus(); }
 function closePowerbar() { $('#powerbar').classList.remove('show'); }
-$('#themeBtn').onclick = cycleTheme;
+$('#themeBtn').onclick = () => { nervDismissed = false; cycleTheme(); renderNervConsole(insightsCache); };
+$('#nervViewFlagged').onclick = () => { switchTab('sessions'); setMode('friction'); };
+$('#nervDismissBtn').onclick = () => { nervDismissed = true; nervDrill = false; renderNervConsole(insightsCache); };
+$('#nervDrillBtn').onclick = () => { nervDrill = !nervDrill; nervDismissed = false; renderNervConsole(insightsCache); };
 $('#powerbarBtn').onclick = openPowerbar;
 $('#pbClose').onclick = closePowerbar;
 $('#powerbar').onclick = e => { if (e.target.id === 'powerbar') closePowerbar(); };
 document.addEventListener('keydown', e => {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPowerbar(); }
   if (e.key === 'Escape') { closePowerbar(); closeDrawer(); }
-  if (e.key === 't' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+  if (!e.metaKey && !e.ctrlKey && !e.altKey) {
     const tag = (document.activeElement && document.activeElement.tagName || '').toLowerCase();
     if (tag !== 'input' && tag !== 'textarea' && tag !== 'select') {
-      cycleTheme();
+      if (e.key === 't') { nervDismissed = false; cycleTheme(); renderNervConsole(insightsCache); }
+      if (e.key === 'e' && currentTheme.startsWith('nerv')) { nervDrill = !nervDrill; nervDismissed = false; renderNervConsole(insightsCache); }
     }
   }
 });
