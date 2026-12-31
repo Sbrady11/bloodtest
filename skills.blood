@@ -1,0 +1,168 @@
+namespace bloodtest
+
+pub struct ParsedSkill {
+    pub name: str
+    pub origin: str
+    pub uri: str
+    pub description: str
+    pub path: str
+    pub sha256: str
+    pub size_bytes: i64
+    pub body: str
+}
+
+pub fn sha256_hex(bytes: [u8]) -> str {
+    let digest = std.crypto.sha256(bytes)
+    std.enc.hex_32(digest)
+}
+
+/// Extracts YAML frontmatter (`--- ... ---`) if present at start of a SKILL.md.
+pub fn extract_frontmatter(content: str) -> Option<str> {
+    let trimmed = if content.starts_with("\u{feff}") {
+        content[3..].clone()
+    } else {
+        content.clone()
+    }
+    let after_open = if trimmed.starts_with("---\n") {
+        trimmed[4..].clone()
+    } else if trimmed.starts_with("---\r\n") {
+        trimmed[5..].clone()
+    } else {
+        return .None
+    }
+    if (try after_open.find("\n---")) is .Ok(idx) {
+        return .Some(after_open[0..idx].clone())
+    }
+    if (try after_open.find("\r\n---")) is .Ok(idx) {
+        return .Some(after_open[0..idx].clone())
+    }
+    .None
+}
+
+/// Parses `name` and `description` from YAML frontmatter using `yaml.Doc.parse`,
+/// falling back to simple `key: value` scanning if a skill contains non-strict YAML.
+pub fn parse_skill_frontmatter(fallback_name: str, content: str) -> (str, str) {
+    let name = fallback_name.clone()
+    let desc = "".clone()
+    let .Some(fm) = extract_frontmatter(content) else {
+        return (name.clone(), desc.clone())
+    }
+
+    if (try yaml.Doc.parse(fm)) is .Ok(doc) {
+        if doc.doc_root(0) is .Some(root) {
+            if doc.get(root, "name") is .Some(nid) {
+                if doc.as_str(nid) is .Some(s) {
+                    let t = s.trim().clone()
+                    if !t.is_empty() {
+                        name = move t
+                    }
+                }
+            }
+            if doc.get(root, "description") is .Some(did) {
+                if doc.as_str(did) is .Some(s) {
+                    desc = s.trim().clone()
+                }
+            }
+            if !desc.is_empty() {
+                return (name.clone(), desc.clone())
+            }
+        }
+    }
+
+    // Fallback line scan for loose YAML frontmatter
+    let lines = fm.lines()
+    for i in 0..lines.len() {
+        let line = lines[i].trim().clone()
+        if line.starts_with("name:") {
+            let tail = line[5..].trim().clone()
+            let v = unquote_yaml(tail)
+            if !v.is_empty() {
+                name = move v
+            }
+        } else if line.starts_with("description:") {
+            let tail = line[12..].trim().clone()
+            let v = unquote_yaml(tail)
+            if !v.is_empty() {
+                desc = move v
+            }
+        }
+    }
+    (name.clone(), desc.clone())
+}
+
+priv fn unquote_yaml(s: str) -> str {
+    let n = s.len()
+    if n >= 2 {
+        let first = s.byte(0)
+        let last = s.byte(n - 1)
+        if (first == '"' && last == '"') || (first == '\'' && last == '\'') {
+            return s[1..(n - 1)].clone()
+        }
+    }
+    s.clone()
+}
+
+/// Discovers all `<dir>/<skill>/SKILL.md` files (following symlinks to skill dirs)
+/// and parses their frontmatter + SHA-256 digest.
+pub fn scan_skills_in_dir(dir: str, origin: str) -> Vec<ParsedSkill> needs { std.sys.Fs } {
+    let out: Vec<ParsedSkill> = []
+    let entries = std.sys.Fs.list(dir) catch { _ => return out }
+    for i in 0..entries.len() {
+        let entry = entries[i]
+        if entry.name.starts_with(".") {
+            continue
+        }
+        let sub_path = std.path.join(dir, entry.name)
+        let skill_md = std.path.join(sub_path, "SKILL.md")
+        let exists = std.sys.Fs.exists(skill_md) catch { _ => false }
+        if !exists {
+            continue
+        }
+        let raw_bytes = std.sys.Fs.read(skill_md) catch { _ => continue }
+        let body = std.text.from_utf8_slice(raw_bytes.view_of()) catch { _ => continue }
+        let hash = sha256_hex(raw_bytes.view_of())
+        let (parsed_name, parsed_desc) = parse_skill_frontmatter(entry.name, body)
+        let uri = "skill://${parsed_name}"
+        out.push(ParsedSkill {
+            name: move parsed_name,
+            origin: origin.clone(),
+            uri: move uri,
+            description: move parsed_desc,
+            path: move skill_md,
+            sha256: move hash,
+            size_bytes: raw_bytes.len().to_i64(),
+            body: move body,
+        })
+    }
+    out
+}
+
+/// Resolves default skill directories (`BLOODTEST_SKILLS_DIRS`, else `~/.agents/skills` + `./.agents/skills`).
+pub fn default_skill_dirs() -> Vec<(str, str)> needs { std.sys.Env, std.sys.Fs } {
+    let dirs: Vec<(str, str)> = []
+    if std.sys.Env.var("BLOODTEST_SKILLS_DIRS") is .Some(env_dirs) {
+        let parts = env_dirs.split(":")
+        for i in 0..parts.len() {
+            let p = parts[i].trim()
+            if !p.is_empty() {
+                dirs.push((move p, "env"))
+            }
+        }
+        if !dirs.is_empty() {
+            return dirs
+        }
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        let user_skills = std.path.join(home, ".agents/skills")
+        let ok = std.sys.Fs.exists(user_skills) catch { _ => false }
+        if ok {
+            dirs.push((move user_skills, "user"))
+        }
+    }
+    let repo_skills = ".agents/skills"
+    let ok = std.sys.Fs.exists(repo_skills) catch { _ => false }
+    if ok {
+        dirs.push((repo_skills.clone(), "repo"))
+    }
+    dirs
+}

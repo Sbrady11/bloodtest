@@ -1,0 +1,130 @@
+namespace bloodtest
+
+/// Runs a local, reproducible benchmark measuring concrete gains against real local skills:
+/// 1. Context/token reduction: naive full-skill + memory prompt dump vs compact progressive-disclosure brief.
+/// 2. Retrieval latency: cold disk walk/scan vs bsqlite FTS5 indexed query (200 iterations, avg & p95).
+/// 3. Durability recovery: dropping state.db and replaying the JSONL ledger from scratch.
+pub fn run_local_bench(skill_dirs: [(str, str)]) -> BenchReport needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { MemError } {
+    let tmp = std.r#test.TempDir.with_prefix("bloodtest_bench") catch {
+        e => fail io_err("create bench temp dir", e)
+    }
+    let dir = tmp.path().clone()
+    let res = try run_bench_in(dir, skill_dirs)
+    let _ = try tmp.close()
+    res?
+}
+
+priv fn run_bench_in(dir: str, skill_dirs: [(str, str)]) -> BenchReport needs { std.sys.Fs, std.sys.Clock } fails { MemError } {
+    // 1. Measure cold disk scan across real skill dirs
+    let t_scan0 = std.sys.Clock.now()
+    let cold_bytes: u64 = 0
+    for d in 0..skill_dirs.len() {
+        let (dp, orig) = skill_dirs[d]
+        let found = scan_skills_in_dir(dp, orig)
+        for i in 0..found.len() {
+            cold_bytes += found[i].size_bytes.to_u64()
+        }
+    }
+    let cold_scan_us = (std.sys.Clock.now() - t_scan0) / 1000
+
+    let seed_count: u64 = 100
+    let skills_indexed: u64 = 0
+    let naive_bytes: u64 = 0
+    let brief_bytes: u64 = 0
+    let reduction_pct: f64 = 0.0
+    let avg_us: u64 = 0
+    let p95_us: u64 = 0
+    let speedup: f64 = 0.0
+
+    {
+        let store = Store.open(dir)?
+        defer Store.close(move store)
+
+        let idx = store.index_skills(skill_dirs)?
+        skills_indexed = idx.skills_total
+
+        let mem_bytes: u64 = 0
+        for i in 0..seed_count {
+            let repo = if i % 4 == 0 { "acme-web" } else if i % 4 == 1 { "bloodtest" } else if i % 4 == 2 { "docs-service" } else { "infra" }
+            let kind = if i % 3 == 0 { "decision" } else if i % 3 == 1 { "quirk" } else { "fact" }
+            let title = "Workspace note #${i} for ${repo} authentication and caching"
+            let body = "Detailed operational context for ${repo} item ${i}: verify session cookie domain, check CDN routing rules, checkpoint WAL before heavy batch jobs, and validate FTS5 query latency across Rex panes."
+            mem_bytes += title.len() + body.len()
+            let _ = store.put_memory(MemoryInput {
+                scope: "repo",
+                scope_key: repo.clone(),
+                kind: kind.clone(),
+                title: move title,
+                body: move body,
+                tags: [repo.clone(), kind.clone(), "bench"],
+                confidence: 0.9,
+                source: "bench",
+            })?
+        }
+
+        for m in 0..10u64 {
+            let _ = store.put_method(MethodInput {
+                slug: "verify-deploy-${m}",
+                scope_key: "acme-web",
+                summary: "Smoke check deployment pipeline #${m} and validate edge runtime health",
+                preconditions: "deploy CLI authenticated",
+                steps_md: "1. Check deploy target\n2. Verify CDN rules\n3. Run smoke test",
+                verify_cmd: "pnpm test",
+            })?
+        }
+
+        let brief = store.brief("acme-web", "authentication cookie", "", 5)?
+        naive_bytes = idx.total_bytes + mem_bytes
+        brief_bytes = brief.markdown.len()
+        reduction_pct = if naive_bytes > 0 {
+            ((naive_bytes - brief_bytes).to_f64() * 100.0) / naive_bytes.to_f64()
+        } else {
+            0.0
+        }
+
+        let queries = [
+            "authentication cookie",
+            "rex terminal session",
+            "accessibility wcag",
+            "deployment pipeline",
+            "caching loader",
+        ]
+        let samples: Vec<u64> = []
+        let sum_us: u64 = 0
+        for it in 0..100u64 {
+            let q = queries[it % queries.len()]
+            let t0 = std.sys.Clock.now()
+            let _ = store.unified_search(q, "acme-web", "all", 5)?
+            let dt_us = (std.sys.Clock.now() - t0) / 1000
+            samples.push(dt_us)
+            sum_us += dt_us
+        }
+        samples.sort()
+        avg_us = sum_us / samples.len()
+        let p95_idx = (samples.len() * 95) / 100
+        p95_us = samples[p95_idx]
+        speedup = if avg_us > 0 {
+            cold_scan_us.to_f64() / avg_us.to_f64()
+        } else {
+            cold_scan_us.to_f64()
+        }
+    }
+
+    // 6. Measure full JSONL ledger rebuild speed
+    let rebuilt = Store.rebuild(dir)?
+
+    BenchReport {
+        skills_indexed: skills_indexed,
+        memories_seeded: seed_count,
+        naive_prompt_bytes: naive_bytes,
+        naive_est_tokens: naive_bytes / 4,
+        brief_bytes: brief_bytes,
+        brief_est_tokens: brief_bytes / 4,
+        context_reduction_pct: reduction_pct,
+        cold_disk_scan_us: cold_scan_us,
+        fts5_search_avg_us: avg_us,
+        fts5_search_p95_us: p95_us,
+        fts5_speedup_x: speedup,
+        ledger_rebuild_us: rebuilt.elapsed_us,
+    }
+}

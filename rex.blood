@@ -1,0 +1,201 @@
+namespace bloodtest
+
+/// Normalized update produced from one `rex events --all --json` NDJSON line
+/// (or a direct REST event payload from Rex Lua).
+pub struct ParsedRexUpdate {
+    pub session_id: str
+    pub block_id: str
+    pub event_type: str
+    pub label: Option<str> = .None
+    pub pwd: Option<str> = .None
+    pub foreground: Option<str> = .None
+    pub program_status: Option<str> = .None
+    pub exit_code: Option<i64> = .None
+    pub ports_json: Option<str> = .None
+    pub detail: str = ""
+    pub closed: bool = false
+}
+
+/// Strips `file://<hostname>` prefix from Rex `terminal.pwd_changed` URLs.
+pub fn normalize_rex_pwd(raw: str) -> str {
+    if raw.starts_with("file://") {
+        let rest = raw[7..].clone()
+        if (try rest.find("/")) is .Ok(slash) {
+            return rest[slash..].clone()
+        }
+        return rest
+    }
+    raw.clone()
+}
+
+priv fn cursor_str(c: std.json.Cursor, field: str) -> Option<str> {
+    let sub = c.field(field) catch { _ => return .None }
+    let s = sub.as_str() catch { _ => return .None }
+    .Some(move s)
+}
+
+priv fn cursor_i64(c: std.json.Cursor, field: str) -> Option<i64> {
+    let sub = c.field(field) catch { _ => return .None }
+    let n = sub.as_i64() catch { _ => return .None }
+    .Some(n)
+}
+
+/// Parses one NDJSON line emitted by `rex events --all --json`,
+/// unwrapping `session_event` -> `block_event` envelopes cleanly.
+pub fn parse_rex_event_line(line: str) -> Option<ParsedRexUpdate> {
+    let trimmed = line.trim()
+    if trimmed.is_empty() || !trimmed.starts_with("{") {
+        return .None
+    }
+    let trimmed_bytes = std.bytes.of_str(trimmed)
+    let root = std.json.Cursor.new(trimmed_bytes.view_of())
+    let top_type = cursor_str(root, "type") ?? ""
+
+    // Case 1: CLI wrapped `session_event`
+    if top_type == "session_event" {
+        let payload = root.field("payload") catch { _ => return .None }
+        let session_id = cursor_str(payload, "session_id") ?? ""
+        let ev = payload.field("event") catch { _ => return .None }
+        let ev_type = cursor_str(ev, "type") ?? ""
+        let ev_payload = ev.field("payload") catch { _ => return .None }
+        return parse_inner_session_event(session_id, ev_type, ev_payload)
+    }
+
+    // Case 2: Direct flat JSON (e.g. from Rex Lua / REST POST /api/rex/event)
+    let session_id = cursor_str(root, "session_id") ?? ""
+    let block_id = cursor_str(root, "block_id") ?? ""
+    if top_type == "block_event" {
+        let ev_payload = root.field("payload") catch { _ => return .None }
+        return parse_inner_session_event(session_id, top_type, ev_payload)
+    }
+    if !top_type.is_empty() && (!block_id.is_empty() || !session_id.is_empty()) {
+        let pwd: Option<str> = if cursor_str(root, "pwd") is .Some(p) {
+            Option.Some(normalize_rex_pwd(p))
+        } else {
+            Option.None
+        }
+        return .Some(ParsedRexUpdate {
+            session_id: move session_id,
+            block_id: move block_id,
+            event_type: move top_type,
+            label: cursor_str(root, "label"),
+            pwd: move pwd,
+            foreground: cursor_str(root, "foreground"),
+            program_status: cursor_str(root, "program_status"),
+            exit_code: cursor_i64(root, "exit_code"),
+            ports_json: cursor_str(root, "ports_json"),
+            detail: cursor_str(root, "detail") ?? "",
+            closed: false,
+        })
+    }
+    .None
+}
+
+priv fn parse_inner_session_event(
+    session_id: str,
+    ev_type: str,
+    ev_payload: std.json.Cursor,
+) -> Option<ParsedRexUpdate> {
+    if ev_type == "block_created" {
+        let bid = cursor_str(ev_payload, "block_id") ?? ""
+        let label = cursor_str(ev_payload, "label")
+        let detail = label.clone() ?? ""
+        return .Some(ParsedRexUpdate {
+            session_id: session_id.clone(),
+            block_id: move bid,
+            event_type: "block_created",
+            label: move label,
+            detail: move detail,
+        })
+    }
+    if ev_type == "block_closed" {
+        let bid = cursor_str(ev_payload, "block_id") ?? ""
+        let reason = cursor_str(ev_payload, "reason") ?? "closed"
+        return .Some(ParsedRexUpdate {
+            session_id: session_id.clone(),
+            block_id: move bid,
+            event_type: "block_closed",
+            detail: move reason,
+            closed: true,
+        })
+    }
+    if ev_type == "block_event" {
+        let bid = cursor_str(ev_payload, "block_id") ?? ""
+        let name = cursor_str(ev_payload, "name") ?? ""
+        let inner = ev_payload.field("payload") catch { _ => return .None }
+        if name == "pwd_changed" {
+            let raw_pwd = cursor_str(inner, "pwd") ?? ""
+            let norm = normalize_rex_pwd(raw_pwd)
+            return .Some(ParsedRexUpdate {
+                session_id: session_id.clone(),
+                block_id: move bid,
+                event_type: "terminal.pwd_changed",
+                pwd: .Some(norm.clone()),
+                detail: move norm,
+            })
+        }
+        if name == "child_exited" {
+            let code = cursor_i64(inner, "exit_code") ?? 0
+            let err_txt = cursor_str(inner, "error") ?? ""
+            let detail = if err_txt.is_empty() { "exit ${code}" } else { move err_txt }
+            return .Some(ParsedRexUpdate {
+                session_id: session_id.clone(),
+                block_id: move bid,
+                event_type: "terminal.child_exited",
+                exit_code: .Some(code),
+                detail: move detail,
+            })
+        }
+        if name == "process_changed" {
+            let fg_name = match try inner.field("foreground") {
+                .Ok(fg) => cursor_str(fg, "name") ?? ""
+                .Err(_) => ""
+            }
+            let fg_cwd: Option<str> = match try inner.field("foreground") {
+                .Ok(fg) => cursor_str(fg, "cwd")
+                .Err(_) => Option.None
+            }
+            let norm_cwd: Option<str> = match move fg_cwd {
+                .Some(c) => Option.Some(normalize_rex_pwd(c))
+                .None => Option.None
+            }
+            return .Some(ParsedRexUpdate {
+                session_id: session_id.clone(),
+                block_id: move bid,
+                event_type: "terminal.process_changed",
+                pwd: move norm_cwd,
+                foreground: .Some(fg_name.clone()),
+                detail: move fg_name,
+            })
+        }
+        if name == "program_status_changed" {
+            let state = match try inner.field("record") {
+                .Ok(rec) => cursor_str(rec, "status") ?? cursor_str(rec, "state") ?? ""
+                .Err(_) => ""
+            }
+            let msg = match try inner.field("record") {
+                .Ok(rec) => cursor_str(rec, "message") ?? cursor_str(rec, "reason") ?? ""
+                .Err(_) => ""
+            }
+            let detail = if msg.is_empty() { state.clone() } else { "${state}: ${msg}" }
+            return .Some(ParsedRexUpdate {
+                session_id: session_id.clone(),
+                block_id: move bid,
+                event_type: "terminal.program_status_changed",
+                program_status: .Some(move state),
+                detail: move detail,
+            })
+        }
+        if name == "title_changed" {
+            let title = cursor_str(inner, "title") ?? ""
+            return .Some(ParsedRexUpdate {
+                session_id: session_id.clone(),
+                block_id: move bid,
+                event_type: "terminal.title_changed",
+                label: .Some(title.clone()),
+                detail: move title,
+            })
+        }
+    }
+    .None
+}

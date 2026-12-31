@@ -1,0 +1,1447 @@
+namespace bloodtest
+
+const CHECKPOINT_INTERVAL: u64 = 64
+const MAX_REX_EVENTS: i64 = 500
+
+pub linear struct Store {
+    pub data_dir: str
+    priv state_db: bsqlite.Database
+    priv runtime_db: bsqlite.Database
+    priv writes_since_ckpt: u64
+    priv next_seq: u64
+}
+
+pub fn default_data_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("BLOODTEST_DIR") is .Some(d) {
+        if !d.trim().is_empty() {
+            return d.trim()
+        }
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        return std.path.join(home, ".bloodtest")
+    }
+    ".bloodtest"
+}
+
+priv fn now_secs() -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns / 1_000_000_000
+}
+
+priv fn state_db_path(dir: str) -> str { std.path.join(dir, "state.db") }
+priv fn runtime_db_path(dir: str) -> str { std.path.join(dir, "runtime.db") }
+priv fn memories_ledger_path(dir: str) -> str { std.path.join(dir, "memories.jsonl") }
+priv fn methods_ledger_path(dir: str) -> str { std.path.join(dir, "methods.jsonl") }
+
+priv fn bsql_err(ctx: str, e: bsqlite.Error) -> MemError {
+    mem_err("${ctx}: ${bsqlite.error_text(e)}")
+}
+
+pub fn io_err(ctx: str, e: std.sys.IoError) -> MemError {
+    mem_err("${ctx}: ${std.text.show(e)}")
+}
+
+priv fn configure_db(mut db: bsqlite.Database) needs { std.sys.Fs, std.sys.Clock } fails { MemError } {
+    db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    db.set_busy_timeout(std.time.millis(5000))
+    let _ = db.exec("PRAGMA foreign_keys = ON;") catch { e => fail bsql_err("PRAGMA foreign_keys", e) }
+    let _ = db.exec("PRAGMA journal_mode = WAL;") catch { e => fail bsql_err("PRAGMA journal_mode", e) }
+    let _ = db.exec("PRAGMA synchronous = NORMAL;") catch { e => fail bsql_err("PRAGMA synchronous", e) }
+}
+
+priv fn init_state_schema(mut db: bsqlite.Database) needs { std.sys.Fs } fails { MemError } {
+    let ddl = """
+CREATE TABLE IF NOT EXISTS memories (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    scope TEXT NOT NULL,
+    scope_key TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    tags_json TEXT NOT NULL,
+    tags_text TEXT NOT NULL,
+    confidence REAL NOT NULL,
+    supersedes_id TEXT,
+    superseded_by TEXT,
+    expires_at INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    source TEXT NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_memories_scope ON memories(scope, scope_key, deleted);
+CREATE INDEX IF NOT EXISTS idx_memories_created ON memories(created_at DESC);
+CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+    title,
+    body,
+    tags_text,
+    scope_key,
+    tokenize='porter unicode61'
+);
+
+CREATE TABLE IF NOT EXISTS methods (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    slug TEXT NOT NULL UNIQUE,
+    scope_key TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    preconditions TEXT NOT NULL,
+    steps_md TEXT NOT NULL,
+    verify_cmd TEXT NOT NULL,
+    last_verified_at INTEGER NOT NULL DEFAULT 0,
+    pass_count INTEGER NOT NULL DEFAULT 0,
+    fail_count INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_methods_scope ON methods(scope_key, deleted);
+CREATE VIRTUAL TABLE IF NOT EXISTS methods_fts USING fts5(
+    slug,
+    summary,
+    steps_md,
+    scope_key,
+    tokenize='porter unicode61'
+);
+
+CREATE TABLE IF NOT EXISTS method_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    method_id TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    exit_code INTEGER NOT NULL,
+    notes TEXT NOT NULL,
+    rex_block_id TEXT NOT NULL,
+    ran_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_method_runs_slug ON method_runs(slug, ran_at DESC);
+"""
+    let _ = db.exec(ddl) catch { e => fail bsql_err("init_state_schema", e) }
+}
+
+priv fn init_runtime_schema(mut db: bsqlite.Database) needs { std.sys.Fs } fails { MemError } {
+    let ddl = """
+CREATE TABLE IF NOT EXISTS skills_index (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    origin TEXT NOT NULL,
+    uri TEXT NOT NULL,
+    description TEXT NOT NULL,
+    path TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    body TEXT NOT NULL,
+    indexed_at INTEGER NOT NULL
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS skills_fts USING fts5(
+    name,
+    description,
+    body,
+    tokenize='porter unicode61'
+);
+
+CREATE TABLE IF NOT EXISTS rex_blocks (
+    block_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    label TEXT NOT NULL DEFAULT '',
+    pwd TEXT NOT NULL DEFAULT '',
+    foreground TEXT NOT NULL DEFAULT '',
+    program_status TEXT NOT NULL DEFAULT '',
+    last_exit INTEGER NOT NULL DEFAULT 0,
+    ports_json TEXT NOT NULL DEFAULT '[]',
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_rex_blocks_session ON rex_blocks(session_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS rex_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    block_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    exit_code INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_rex_events_time ON rex_events(created_at DESC);
+"""
+    let _ = db.exec(ddl) catch { e => fail bsql_err("init_runtime_schema", e) }
+}
+
+priv fn append_jsonl_line(path: str, line: str) needs { std.sys.Fs } fails { MemError } {
+    let fd = std.sys.Fs.open(path, .Append) catch { e => fail io_err("open ledger", e) }
+    let buf = std.bytes.Bytes.with_capacity(line.len() + 1)
+    buf.push_str(line)
+    buf.push_byte('\n')
+    let res = try std.sys.Fs.write_all(fd, buf.view_of())
+    std.sys.Fs.close_quiet(move fd)
+    match res {
+        .Ok(()) => ()
+        .Err(e) => fail io_err("append ledger", e)
+    }
+}
+
+priv fn remove_if_exists(path: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.remove(path)
+}
+
+priv fn cell_str(rows: bsqlite.RowSet, r: u64, c: u64) -> str {
+    let .Some(v) = rows.cell(r, c) else { return "" }
+    match v {
+        .Text(bs) => std.text.from_utf8_slice(bs.view_of()) catch { _ => "" }
+        .Int(n) => "${n}"
+        .Real(f) => "${f}"
+        _ => ""
+    }
+}
+
+priv fn cell_opt_str(rows: bsqlite.RowSet, r: u64, c: u64) -> Option<str> {
+    let .Some(v) = rows.cell(r, c) else { return .None }
+    match v {
+        .Null => .None
+        .Text(bs) => {
+            let s = std.text.from_utf8_slice(bs.view_of()) catch { _ => "" }
+            if s.is_empty() { .None } else { .Some(move s) }
+        }
+        _ => .None
+    }
+}
+
+priv fn cell_i64(rows: bsqlite.RowSet, r: u64, c: u64) -> i64 {
+    let .Some(v) = rows.cell(r, c) else { return 0 }
+    match v {
+        .Int(n) => n
+        .Real(f) => f.to_i64()
+        _ => 0
+    }
+}
+
+priv fn cell_f64(rows: bsqlite.RowSet, r: u64, c: u64) -> f64 {
+    let .Some(v) = rows.cell(r, c) else { return 0.0 }
+    match v {
+        .Real(f) => f
+        .Int(n) => n.to_f64()
+        _ => 0.0
+    }
+}
+
+priv fn decode_tags(raw: str) -> Vec<str> {
+    std.json.decode<Vec<str>>(raw) catch { _ => [] }
+}
+
+priv fn make_snippet(body: str, max_len: u64) -> str {
+    let clean = body.replace("\r\n", " ").replace("\n", " ").trim()
+    if clean.len() <= max_len {
+        return clean
+    }
+    let cut = clean.floor_char_boundary(max_len)
+    "${clean[0..cut]}..."
+}
+
+priv fn is_fts_word_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+}
+
+/// Tokenizes arbitrary user text into safe FTS5 terms (quoted literals so punctuation never triggers syntax errors).
+pub fn tokenize_fts_terms(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = std.bytes.Bytes.new()
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if is_fts_word_byte(b) {
+            cur.push_byte(b)
+        } else if !cur.is_empty() {
+            if (try cur.to_str()) is .Ok(tok) {
+                if !tok.is_empty() {
+                    out.push(move tok)
+                }
+            }
+            cur.clear()
+        }
+    }
+    if !cur.is_empty() {
+        if (try cur.to_str()) is .Ok(tok) {
+            if !tok.is_empty() {
+                out.push(move tok)
+            }
+        }
+    }
+    out
+}
+
+pub fn build_fts_query(terms: [str], use_or: bool) -> str {
+    let sep = if use_or { " OR " } else { " " }
+    let out = ""
+    for i in 0..terms.len() {
+        if i > 0 {
+            out.push(sep)
+        }
+        out.push("\"")
+        out.push(terms[i])
+        out.push("\"")
+    }
+    out
+}
+
+priv fn row_count(mut db: bsqlite.Database, table: str) -> i64 needs { std.sys.Fs } {
+    let rows = db.query("SELECT COUNT(*) FROM ${table}") catch { _ => return 0 }
+    if rows.is_empty() { 0 } else { cell_i64(rows, 0, 0) }
+}
+
+priv fn apply_memory_row_to_db(mut db: bsqlite.Database, row: MemoryLedgerRow) needs { std.sys.Fs } fails { MemError } {
+    if row.op == "delete" {
+        let existing = db.query_params(
+            "SELECT seq FROM memories WHERE id = ?",
+            [bsqlite.OwnedVal.text(row.id)],
+        ) catch { e => fail bsql_err("select memory seq", e) }
+        if !existing.is_empty() {
+            let seq = cell_i64(existing, 0, 0)
+            let _ = db.exec_params(
+                "UPDATE memories SET deleted = 1 WHERE id = ?",
+                [bsqlite.OwnedVal.text(row.id)],
+            ) catch { e => fail bsql_err("delete memory", e) }
+            let _ = db.exec_params(
+                "DELETE FROM memories_fts WHERE rowid = ?",
+                [bsqlite.OwnedVal.Int(seq)],
+            ) catch { e => fail bsql_err("delete memory fts", e) }
+        }
+        return
+    }
+
+    let tags_json = std.json.encode(row.tags)
+    let tags_text = std.text.join(row.tags.clone(), " ")
+    let sup_val = match row.supersedes_id {
+        .Some(s) => bsqlite.OwnedVal.text(s)
+        .None => bsqlite.OwnedVal.Null
+    }
+
+    let existing = db.query_params(
+        "SELECT seq FROM memories WHERE id = ?",
+        [bsqlite.OwnedVal.text(row.id)],
+    ) catch { e => fail bsql_err("check existing memory", e) }
+
+    let seq: i64 = if !existing.is_empty() {
+        let old_seq = cell_i64(existing, 0, 0)
+        let _ = db.exec_params(
+            "UPDATE memories SET scope=?, scope_key=?, kind=?, title=?, body=?, tags_json=?, tags_text=?, confidence=?, supersedes_id=?, expires_at=?, created_at=?, source=?, deleted=0 WHERE id=?",
+            [
+                bsqlite.OwnedVal.text(row.scope),
+                bsqlite.OwnedVal.text(row.scope_key),
+                bsqlite.OwnedVal.text(row.kind),
+                bsqlite.OwnedVal.text(row.title),
+                bsqlite.OwnedVal.text(row.body),
+                bsqlite.OwnedVal.text(tags_json),
+                bsqlite.OwnedVal.text(tags_text),
+                bsqlite.OwnedVal.Real(row.confidence),
+                move sup_val,
+                bsqlite.OwnedVal.Int(row.expires_at),
+                bsqlite.OwnedVal.Int(row.created_at),
+                bsqlite.OwnedVal.text(row.source),
+                bsqlite.OwnedVal.text(row.id),
+            ],
+        ) catch { e => fail bsql_err("update memory", e) }
+        let _ = db.exec_params(
+            "DELETE FROM memories_fts WHERE rowid = ?",
+            [bsqlite.OwnedVal.Int(old_seq)],
+        ) catch { e => fail bsql_err("clear old memory fts", e) }
+        old_seq
+    } else {
+        let _ = db.exec_params(
+            "INSERT INTO memories (id, scope, scope_key, kind, title, body, tags_json, tags_text, confidence, supersedes_id, expires_at, created_at, source, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+            [
+                bsqlite.OwnedVal.text(row.id),
+                bsqlite.OwnedVal.text(row.scope),
+                bsqlite.OwnedVal.text(row.scope_key),
+                bsqlite.OwnedVal.text(row.kind),
+                bsqlite.OwnedVal.text(row.title),
+                bsqlite.OwnedVal.text(row.body),
+                bsqlite.OwnedVal.text(tags_json),
+                bsqlite.OwnedVal.text(tags_text),
+                bsqlite.OwnedVal.Real(row.confidence),
+                move sup_val,
+                bsqlite.OwnedVal.Int(row.expires_at),
+                bsqlite.OwnedVal.Int(row.created_at),
+                bsqlite.OwnedVal.text(row.source),
+            ],
+        ) catch { e => fail bsql_err("insert memory", e) }
+        db.last_insert_rowid()
+    }
+
+    let _ = db.exec_params(
+        "INSERT INTO memories_fts (rowid, title, body, tags_text, scope_key) VALUES (?, ?, ?, ?, ?)",
+        [
+            bsqlite.OwnedVal.Int(seq),
+            bsqlite.OwnedVal.text(row.title),
+            bsqlite.OwnedVal.text(row.body),
+            bsqlite.OwnedVal.text(tags_text),
+            bsqlite.OwnedVal.text(row.scope_key),
+        ],
+    ) catch { e => fail bsql_err("insert memory fts", e) }
+
+    if row.supersedes_id is .Some(old_id) {
+        let old_rows = db.query_params(
+            "SELECT seq FROM memories WHERE id = ?",
+            [bsqlite.OwnedVal.text(old_id)],
+        ) catch { _ => return }
+        if !old_rows.is_empty() {
+            let old_seq = cell_i64(old_rows, 0, 0)
+            let _ = try db.exec_params(
+                "UPDATE memories SET superseded_by = ? WHERE id = ?",
+                [bsqlite.OwnedVal.text(row.id), bsqlite.OwnedVal.text(old_id)],
+            )
+            let _ = try db.exec_params(
+                "DELETE FROM memories_fts WHERE rowid = ?",
+                [bsqlite.OwnedVal.Int(old_seq)],
+            )
+        }
+    }
+}
+
+priv fn apply_method_row_to_db(mut db: bsqlite.Database, row: MethodLedgerRow) needs { std.sys.Fs } fails { MemError } {
+    if row.op == "run" {
+        let existing = db.query_params(
+            "SELECT id FROM methods WHERE slug = ?",
+            [bsqlite.OwnedVal.text(row.slug)],
+        ) catch { e => fail bsql_err("lookup method for run", e) }
+        let method_id = if !existing.is_empty() { cell_str(existing, 0, 0) } else { row.id.clone() }
+        let _ = db.exec_params(
+            "INSERT INTO method_runs (method_id, slug, exit_code, notes, rex_block_id, ran_at) VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                bsqlite.OwnedVal.text(method_id),
+                bsqlite.OwnedVal.text(row.slug),
+                bsqlite.OwnedVal.Int(row.exit_code),
+                bsqlite.OwnedVal.text(row.notes),
+                bsqlite.OwnedVal.text(row.rex_block_id),
+                bsqlite.OwnedVal.Int(row.ts),
+            ],
+        ) catch { e => fail bsql_err("insert method_run", e) }
+        if row.exit_code == 0 {
+            let _ = db.exec_params(
+                "UPDATE methods SET pass_count = pass_count + 1, last_verified_at = ? WHERE slug = ?",
+                [bsqlite.OwnedVal.Int(row.ts), bsqlite.OwnedVal.text(row.slug)],
+            ) catch { e => fail bsql_err("update method pass_count", e) }
+        } else {
+            let _ = db.exec_params(
+                "UPDATE methods SET fail_count = fail_count + 1 WHERE slug = ?",
+                [bsqlite.OwnedVal.text(row.slug)],
+            ) catch { e => fail bsql_err("update method fail_count", e) }
+        }
+        return
+    }
+
+    if row.op == "delete" {
+        let existing = db.query_params(
+            "SELECT seq FROM methods WHERE slug = ?",
+            [bsqlite.OwnedVal.text(row.slug)],
+        ) catch { e => fail bsql_err("select method seq", e) }
+        if !existing.is_empty() {
+            let seq = cell_i64(existing, 0, 0)
+            let _ = db.exec_params(
+                "UPDATE methods SET deleted = 1 WHERE slug = ?",
+                [bsqlite.OwnedVal.text(row.slug)],
+            ) catch { e => fail bsql_err("delete method", e) }
+            let _ = db.exec_params(
+                "DELETE FROM methods_fts WHERE rowid = ?",
+                [bsqlite.OwnedVal.Int(seq)],
+            ) catch { e => fail bsql_err("delete method fts", e) }
+        }
+        return
+    }
+
+    let existing = db.query_params(
+        "SELECT seq FROM methods WHERE slug = ?",
+        [bsqlite.OwnedVal.text(row.slug)],
+    ) catch { e => fail bsql_err("check existing method", e) }
+
+    let seq: i64 = if !existing.is_empty() {
+        let old_seq = cell_i64(existing, 0, 0)
+        let _ = db.exec_params(
+            "UPDATE methods SET scope_key=?, summary=?, preconditions=?, steps_md=?, verify_cmd=?, deleted=0 WHERE slug=?",
+            [
+                bsqlite.OwnedVal.text(row.scope_key),
+                bsqlite.OwnedVal.text(row.summary),
+                bsqlite.OwnedVal.text(row.preconditions),
+                bsqlite.OwnedVal.text(row.steps_md),
+                bsqlite.OwnedVal.text(row.verify_cmd),
+                bsqlite.OwnedVal.text(row.slug),
+            ],
+        ) catch { e => fail bsql_err("update method", e) }
+        let _ = db.exec_params(
+            "DELETE FROM methods_fts WHERE rowid = ?",
+            [bsqlite.OwnedVal.Int(old_seq)],
+        ) catch { e => fail bsql_err("clear old method fts", e) }
+        old_seq
+    } else {
+        let _ = db.exec_params(
+            "INSERT INTO methods (id, slug, scope_key, summary, preconditions, steps_md, verify_cmd, created_at, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)",
+            [
+                bsqlite.OwnedVal.text(row.id),
+                bsqlite.OwnedVal.text(row.slug),
+                bsqlite.OwnedVal.text(row.scope_key),
+                bsqlite.OwnedVal.text(row.summary),
+                bsqlite.OwnedVal.text(row.preconditions),
+                bsqlite.OwnedVal.text(row.steps_md),
+                bsqlite.OwnedVal.text(row.verify_cmd),
+                bsqlite.OwnedVal.Int(row.ts),
+            ],
+        ) catch { e => fail bsql_err("insert method", e) }
+        db.last_insert_rowid()
+    }
+
+    let _ = db.exec_params(
+        "INSERT INTO methods_fts (rowid, slug, summary, steps_md, scope_key) VALUES (?, ?, ?, ?, ?)",
+        [
+            bsqlite.OwnedVal.Int(seq),
+            bsqlite.OwnedVal.text(row.slug),
+            bsqlite.OwnedVal.text(row.summary),
+            bsqlite.OwnedVal.text(row.steps_md),
+            bsqlite.OwnedVal.text(row.scope_key),
+        ],
+    ) catch { e => fail bsql_err("insert method fts", e) }
+}
+
+priv fn replay_ledgers(mut db: bsqlite.Database, data_dir: str) -> (u64, u64, u64) needs { std.sys.Fs } fails { MemError } {
+    let mem_count: u64 = 0
+    let meth_count: u64 = 0
+    let run_count: u64 = 0
+
+    let mem_path = memories_ledger_path(data_dir)
+    if (std.sys.Fs.exists(mem_path) catch { _ => false }) {
+        let content = std.sys.Fs.read_text(mem_path) catch { _ => "" }
+        let lines = content.lines()
+        if !lines.is_empty() {
+            let _ = db.exec("BEGIN IMMEDIATE;") catch { e => fail bsql_err("begin mem replay", e) }
+            for i in 0..lines.len() {
+                let line = lines[i].trim()
+                if line.is_empty() {
+                    continue
+                }
+                if (try std.json.decode<MemoryLedgerRow>(line)) is .Ok(row) {
+                    apply_memory_row_to_db(mut db, row)?
+                    mem_count += 1
+                }
+            }
+            let _ = db.exec("COMMIT;") catch { e => fail bsql_err("commit mem replay", e) }
+        }
+    }
+
+    let meth_path = methods_ledger_path(data_dir)
+    if (std.sys.Fs.exists(meth_path) catch { _ => false }) {
+        let content = std.sys.Fs.read_text(meth_path) catch { _ => "" }
+        let lines = content.lines()
+        if !lines.is_empty() {
+            let _ = db.exec("BEGIN IMMEDIATE;") catch { e => fail bsql_err("begin method replay", e) }
+            for i in 0..lines.len() {
+                let line = lines[i].trim()
+                if line.is_empty() {
+                    continue
+                }
+                if (try std.json.decode<MethodLedgerRow>(line)) is .Ok(row) {
+                    let is_run = row.op == "run"
+                    apply_method_row_to_db(mut db, row)?
+                    if is_run { run_count += 1 } else { meth_count += 1 }
+                }
+            }
+            let _ = db.exec("COMMIT;") catch { e => fail bsql_err("commit method replay", e) }
+        }
+    }
+
+    (mem_count, meth_count, run_count)
+}
+
+pub fn Store.open(data_dir: str) -> Store needs { std.sys.Fs, std.sys.Clock } fails { MemError } {
+    std.sys.Fs.make_dir_all(data_dir) catch { e => fail io_err("make_dir_all", e) }
+
+    let sp = state_db_path(data_dir)
+    let rp = runtime_db_path(data_dir)
+
+    let state_db = bsqlite.Database.open_rw(sp) catch { e => fail bsql_err("open state.db", e) }
+    configure_db(mut state_db) catch { e => { bsqlite.Database.close(move state_db); fail e } }
+    init_state_schema(mut state_db) catch { e => { bsqlite.Database.close(move state_db); fail e } }
+
+    // Auto-replay ledgers if state.db is empty (e.g. fresh machine or deleted DB)
+    if row_count(mut state_db, "memories") == 0 && row_count(mut state_db, "methods") == 0 {
+        let _ = replay_ledgers(mut state_db, data_dir) catch { e => { bsqlite.Database.close(move state_db); fail e } }
+    }
+
+    let runtime_db = bsqlite.Database.open_rw(rp) catch {
+        e => { bsqlite.Database.close(move state_db); fail bsql_err("open runtime.db", e) }
+    }
+    configure_db(mut runtime_db) catch {
+        e => {
+            bsqlite.Database.close(move runtime_db)
+            bsqlite.Database.close(move state_db)
+            fail e
+        }
+    }
+    init_runtime_schema(mut runtime_db) catch {
+        e => {
+            bsqlite.Database.close(move runtime_db)
+            bsqlite.Database.close(move state_db)
+            fail e
+        }
+    }
+
+    let initial_seq = (row_count(mut state_db, "memories") + row_count(mut state_db, "methods")).to_u64() + 1
+
+    Store {
+        data_dir: data_dir.clone(),
+        state_db: move state_db,
+        runtime_db: move runtime_db,
+        writes_since_ckpt: 0,
+        next_seq: initial_seq,
+    }
+}
+
+pub fn Store.close(move s: Store) needs { std.sys.Fs } {
+    let Store { state_db, runtime_db, .. } = move s
+    bsqlite.Database.close(move runtime_db)
+    bsqlite.Database.close(move state_db)
+}
+
+/// Drops `state.db` completely and reconstructs it purely from the authoritative JSONL ledgers.
+pub fn Store.rebuild(data_dir: str) -> RebuildReport needs { std.sys.Fs, std.sys.Clock } fails { MemError } {
+    let t0 = std.sys.Clock.now()
+    std.sys.Fs.make_dir_all(data_dir) catch { e => fail io_err("make_dir_all", e) }
+    let sp = state_db_path(data_dir)
+    remove_if_exists(sp)
+    remove_if_exists("${sp}-wal")
+    remove_if_exists("${sp}-shm")
+
+    let db = bsqlite.Database.open_rw(sp) catch { e => fail bsql_err("recreate state.db", e) }
+    configure_db(mut db) catch { e => { bsqlite.Database.close(move db); fail e } }
+    init_state_schema(mut db) catch { e => { bsqlite.Database.close(move db); fail e } }
+    let (mems, meths, runs) = replay_ledgers(mut db, data_dir) catch {
+        e => { bsqlite.Database.close(move db); fail e }
+    }
+    let _ = try db.exec("PRAGMA wal_checkpoint(TRUNCATE);")
+    bsqlite.Database.close(move db)
+    let elapsed_us = (std.sys.Clock.now() - t0) / 1000
+    RebuildReport {
+        memories_replayed: mems,
+        methods_replayed: meths,
+        method_runs_replayed: runs,
+        elapsed_us: elapsed_us,
+    }
+}
+
+priv fn maybe_checkpoint(mut s: Store) needs { std.sys.Fs } {
+    s.writes_since_ckpt += 1
+    if s.writes_since_ckpt >= CHECKPOINT_INTERVAL {
+        let _ = try s.state_db.exec("PRAGMA wal_checkpoint(PASSIVE);")
+        let _ = try s.runtime_db.exec("PRAGMA wal_checkpoint(PASSIVE);")
+        s.writes_since_ckpt = 0
+    }
+}
+
+priv fn next_id(mut s: Store, prefix: str) -> str needs { std.sys.Clock } {
+    let seq = s.next_seq
+    s.next_seq += 1
+    let ts = now_secs()
+    "${prefix}_${ts}_${seq}"
+}
+
+// ============================================================
+// Memories
+// ============================================================
+
+pub fn Store.put_memory(mut s: Store, input: MemoryInput) -> Memory needs { std.sys.Fs, std.sys.Clock } fails { MemError } {
+    let ts = now_secs()
+    let id = next_id(mut s, "mem")
+    let expires_at = if input.ttl_secs > 0 { ts + input.ttl_secs } else { 0 }
+    let scope = if input.scope.is_empty() { "repo" } else { input.scope.clone() }
+    let kind = if input.kind.is_empty() { "fact" } else { input.kind.clone() }
+    let source = if input.source.is_empty() { "agent" } else { input.source.clone() }
+
+    let ledger_row = MemoryLedgerRow {
+        op: "put",
+        id: id.clone(),
+        scope: scope.clone(),
+        scope_key: input.scope_key.clone(),
+        kind: kind.clone(),
+        title: input.title.clone(),
+        body: input.body.clone(),
+        tags: input.tags.clone(),
+        confidence: input.confidence,
+        supersedes_id: input.supersedes_id.clone(),
+        expires_at: expires_at,
+        created_at: ts,
+        source: source.clone(),
+    }
+
+    // 1. Write-through to authoritative append-only JSONL ledger first
+    append_jsonl_line(memories_ledger_path(s.data_dir), std.json.encode(ledger_row))?
+
+    // 2. Apply to rebuildable bsqlite index
+    let _ = s.state_db.exec("BEGIN IMMEDIATE;") catch { e => fail bsql_err("begin put_memory", e) }
+    apply_memory_row_to_db(mut s.state_db, ledger_row) catch {
+        e => {
+            let _ = try s.state_db.exec("ROLLBACK;")
+            fail e
+        }
+    }
+    let _ = s.state_db.exec("COMMIT;") catch { e => fail bsql_err("commit put_memory", e) }
+    maybe_checkpoint(mut s)
+
+    Memory {
+        id: move id,
+        scope: move scope,
+        scope_key: input.scope_key.clone(),
+        kind: move kind,
+        title: input.title.clone(),
+        body: input.body.clone(),
+        tags: input.tags.clone(),
+        confidence: input.confidence,
+        supersedes_id: input.supersedes_id.clone(),
+        expires_at: expires_at,
+        created_at: ts,
+        source: move source,
+    }
+}
+
+pub fn Store.get_memory(mut s: Store, id: str) -> Option<Memory> needs { std.sys.Fs } fails { MemError } {
+    let rows = s.state_db.query_params(
+        "SELECT id, scope, scope_key, kind, title, body, tags_json, confidence, supersedes_id, expires_at, created_at, source FROM memories WHERE id = ? AND deleted = 0",
+        [bsqlite.OwnedVal.text(id)],
+    ) catch { e => fail bsql_err("get_memory", e) }
+    if rows.is_empty() {
+        return .None
+    }
+    .Some(Memory {
+        id: cell_str(rows, 0, 0),
+        scope: cell_str(rows, 0, 1),
+        scope_key: cell_str(rows, 0, 2),
+        kind: cell_str(rows, 0, 3),
+        title: cell_str(rows, 0, 4),
+        body: cell_str(rows, 0, 5),
+        tags: decode_tags(cell_str(rows, 0, 6)),
+        confidence: cell_f64(rows, 0, 7),
+        supersedes_id: cell_opt_str(rows, 0, 8),
+        expires_at: cell_i64(rows, 0, 9),
+        created_at: cell_i64(rows, 0, 10),
+        source: cell_str(rows, 0, 11),
+    })
+}
+
+priv fn collect_memory_summaries(rows: bsqlite.RowSet) -> Vec<MemorySummary> {
+    let out: Vec<MemorySummary> = []
+    for i in 0..rows.len() {
+        let body = cell_str(rows, i, 5)
+        out.push(MemorySummary {
+            id: cell_str(rows, i, 0),
+            scope: cell_str(rows, i, 1),
+            scope_key: cell_str(rows, i, 2),
+            kind: cell_str(rows, i, 3),
+            title: cell_str(rows, i, 4),
+            snippet: make_snippet(body, 140),
+            tags: decode_tags(cell_str(rows, i, 6)),
+            confidence: cell_f64(rows, i, 7),
+            created_at: cell_i64(rows, i, 8),
+        })
+    }
+    out
+}
+
+pub fn Store.search_memories(
+    mut s: Store,
+    query: str,
+    scope_key: str,
+    kind: str,
+    limit: u64,
+) -> Vec<MemorySummary> needs { std.sys.Fs, std.sys.Clock } fails { MemError } {
+    let lim = if limit == 0 { 10 } else if limit > 50 { 50 } else { limit }
+    let now = now_secs()
+    let terms = tokenize_fts_terms(query)
+
+    if terms.is_empty() {
+        // Recent scoped memories (exact scope_key prioritized over global)
+        let rows = s.state_db.query_params(
+            "SELECT id, scope, scope_key, kind, title, body, tags_json, confidence, created_at FROM memories WHERE deleted = 0 AND superseded_by IS NULL AND (expires_at = 0 OR expires_at > ?) AND (? = '' OR scope_key = ? OR scope = 'global') AND (? = '' OR kind = ?) ORDER BY CASE WHEN scope_key = ? AND ? != '' THEN 0 ELSE 1 END, confidence DESC, created_at DESC LIMIT ?",
+            [
+                bsqlite.OwnedVal.Int(now),
+                bsqlite.OwnedVal.text(scope_key),
+                bsqlite.OwnedVal.text(scope_key),
+                bsqlite.OwnedVal.text(kind),
+                bsqlite.OwnedVal.text(kind),
+                bsqlite.OwnedVal.text(scope_key),
+                bsqlite.OwnedVal.text(scope_key),
+                bsqlite.OwnedVal.Int(lim.to_i64()),
+            ],
+        ) catch { e => fail bsql_err("list memories", e) }
+        return collect_memory_summaries(rows)
+    }
+
+    let fts_and = build_fts_query(terms.view_of(), false)
+    let rows = run_memory_fts(mut s.state_db, fts_and, scope_key, kind, now, lim)?
+    if !rows.is_empty() || terms.len() <= 1 {
+        return collect_memory_summaries(rows)
+    }
+    let merged: Vec<MemorySummary> = []
+    let seen = Set.new<str>()
+    for t in 0..terms.len() {
+        if merged.len() >= lim { break }
+        let single = "\"${terms[t]}\""
+        let part = run_memory_fts(mut s.state_db, single, scope_key, kind, now, lim)?
+        let items = collect_memory_summaries(part)
+        for j in 0..items.len() {
+            if merged.len() >= lim { break }
+            let item = items[j]
+            if seen.insert(item.id.clone()) {
+                merged.push(item.clone())
+            }
+        }
+    }
+    merged
+}
+
+priv fn run_memory_fts(
+    mut db: bsqlite.Database,
+    fts_expr: str,
+    scope_key: str,
+    kind: str,
+    now: i64,
+    lim: u64,
+) -> bsqlite.RowSet needs { std.sys.Fs } fails { MemError } {
+    db.query_params(
+        "SELECT m.id, m.scope, m.scope_key, m.kind, m.title, m.body, m.tags_json, m.confidence, m.created_at FROM memories_fts f JOIN memories m ON m.seq = f.rowid WHERE memories_fts MATCH ? AND m.deleted = 0 AND m.superseded_by IS NULL AND (m.expires_at = 0 OR m.expires_at > ?) AND (? = '' OR m.scope_key = ? OR m.scope = 'global') AND (? = '' OR m.kind = ?) ORDER BY CASE WHEN m.scope_key = ? AND ? != '' THEN 0 ELSE 1 END, bm25(memories_fts), m.created_at DESC LIMIT ?",
+        [
+            bsqlite.OwnedVal.text(fts_expr),
+            bsqlite.OwnedVal.Int(now),
+            bsqlite.OwnedVal.text(scope_key),
+            bsqlite.OwnedVal.text(scope_key),
+            bsqlite.OwnedVal.text(kind),
+            bsqlite.OwnedVal.text(kind),
+            bsqlite.OwnedVal.text(scope_key),
+            bsqlite.OwnedVal.text(scope_key),
+            bsqlite.OwnedVal.Int(lim.to_i64()),
+        ],
+    ) catch { e => fail bsql_err("search_memories fts5", e) }
+}
+
+// ============================================================
+// Methods (verified runbooks / recipes)
+// ============================================================
+
+pub fn Store.put_method(mut s: Store, input: MethodInput) -> Method needs { std.sys.Fs, std.sys.Clock } fails { MemError } {
+    let ts = now_secs()
+    let id = next_id(mut s, "mth")
+    let ledger_row = MethodLedgerRow {
+        op: "put",
+        id: id.clone(),
+        slug: input.slug.clone(),
+        scope_key: input.scope_key.clone(),
+        summary: input.summary.clone(),
+        preconditions: input.preconditions.clone(),
+        steps_md: input.steps_md.clone(),
+        verify_cmd: input.verify_cmd.clone(),
+        ts: ts,
+    }
+    append_jsonl_line(methods_ledger_path(s.data_dir), std.json.encode(ledger_row))?
+
+    let _ = s.state_db.exec("BEGIN IMMEDIATE;") catch { e => fail bsql_err("begin put_method", e) }
+    apply_method_row_to_db(mut s.state_db, ledger_row) catch {
+        e => { let _ = try s.state_db.exec("ROLLBACK;"); fail e }
+    }
+    let _ = s.state_db.exec("COMMIT;") catch { e => fail bsql_err("commit put_method", e) }
+    maybe_checkpoint(mut s)
+
+    let .Some(saved) = s.get_method(input.slug)? else {
+        fail mem_err("failed to read back saved method")
+    }
+    saved
+}
+
+pub fn Store.record_method_run(
+    mut s: Store,
+    slug: str,
+    exit_code: i64,
+    notes: str,
+    rex_block_id: str,
+) -> MethodRun needs { std.sys.Fs, std.sys.Clock } fails { MemError } {
+    let .Some(existing) = s.get_method(slug)? else {
+        fail mem_err("method not found: ${slug}")
+    }
+    let ts = now_secs()
+    let ledger_row = MethodLedgerRow {
+        op: "run",
+        id: existing.id.clone(),
+        slug: slug.clone(),
+        exit_code: exit_code,
+        notes: notes.clone(),
+        rex_block_id: rex_block_id.clone(),
+        ts: ts,
+    }
+    append_jsonl_line(methods_ledger_path(s.data_dir), std.json.encode(ledger_row))?
+
+    let _ = s.state_db.exec("BEGIN IMMEDIATE;") catch { e => fail bsql_err("begin method_run", e) }
+    apply_method_row_to_db(mut s.state_db, ledger_row) catch {
+        e => { let _ = try s.state_db.exec("ROLLBACK;"); fail e }
+    }
+    let _ = s.state_db.exec("COMMIT;") catch { e => fail bsql_err("commit method_run", e) }
+    maybe_checkpoint(mut s)
+
+    MethodRun {
+        method_id: existing.id,
+        slug: slug.clone(),
+        exit_code: exit_code,
+        notes: notes.clone(),
+        rex_block_id: rex_block_id.clone(),
+        ran_at: ts,
+    }
+}
+
+pub fn Store.get_method(mut s: Store, slug: str) -> Option<Method> needs { std.sys.Fs } fails { MemError } {
+    let rows = s.state_db.query_params(
+        "SELECT id, slug, scope_key, summary, preconditions, steps_md, verify_cmd, last_verified_at, pass_count, fail_count, created_at FROM methods WHERE slug = ? AND deleted = 0",
+        [bsqlite.OwnedVal.text(slug)],
+    ) catch { e => fail bsql_err("get_method", e) }
+    if rows.is_empty() {
+        return .None
+    }
+    .Some(Method {
+        id: cell_str(rows, 0, 0),
+        slug: cell_str(rows, 0, 1),
+        scope_key: cell_str(rows, 0, 2),
+        summary: cell_str(rows, 0, 3),
+        preconditions: cell_str(rows, 0, 4),
+        steps_md: cell_str(rows, 0, 5),
+        verify_cmd: cell_str(rows, 0, 6),
+        last_verified_at: cell_i64(rows, 0, 7),
+        pass_count: cell_i64(rows, 0, 8),
+        fail_count: cell_i64(rows, 0, 9),
+        created_at: cell_i64(rows, 0, 10),
+    })
+}
+
+priv fn collect_method_summaries(rows: bsqlite.RowSet) -> Vec<MethodSummary> {
+    let out: Vec<MethodSummary> = []
+    for i in 0..rows.len() {
+        out.push(MethodSummary {
+            id: cell_str(rows, i, 0),
+            slug: cell_str(rows, i, 1),
+            scope_key: cell_str(rows, i, 2),
+            summary: cell_str(rows, i, 3),
+            verify_cmd: cell_str(rows, i, 4),
+            pass_count: cell_i64(rows, i, 5),
+            fail_count: cell_i64(rows, i, 6),
+            last_verified_at: cell_i64(rows, i, 7),
+        })
+    }
+    out
+}
+
+pub fn Store.search_methods(
+    mut s: Store,
+    query: str,
+    scope_key: str,
+    limit: u64,
+) -> Vec<MethodSummary> needs { std.sys.Fs } fails { MemError } {
+    let lim = if limit == 0 { 10 } else if limit > 50 { 50 } else { limit }
+    let terms = tokenize_fts_terms(query)
+
+    if terms.is_empty() {
+        let rows = s.state_db.query_params(
+            "SELECT id, slug, scope_key, summary, verify_cmd, pass_count, fail_count, last_verified_at FROM methods WHERE deleted = 0 AND (? = '' OR scope_key = '' OR scope_key = ?) ORDER BY CASE WHEN scope_key = ? AND ? != '' THEN 0 ELSE 1 END, pass_count DESC, created_at DESC LIMIT ?",
+            [
+                bsqlite.OwnedVal.text(scope_key),
+                bsqlite.OwnedVal.text(scope_key),
+                bsqlite.OwnedVal.text(scope_key),
+                bsqlite.OwnedVal.text(scope_key),
+                bsqlite.OwnedVal.Int(lim.to_i64()),
+            ],
+        ) catch { e => fail bsql_err("list methods", e) }
+        return collect_method_summaries(rows)
+    }
+
+    let fts_and = build_fts_query(terms.view_of(), false)
+    let rows = run_method_fts(mut s.state_db, fts_and, scope_key, lim)?
+    if !rows.is_empty() || terms.len() <= 1 {
+        return collect_method_summaries(rows)
+    }
+    let merged: Vec<MethodSummary> = []
+    let seen = Set.new<str>()
+    for t in 0..terms.len() {
+        if merged.len() >= lim { break }
+        let single = "\"${terms[t]}\""
+        let part = run_method_fts(mut s.state_db, single, scope_key, lim)?
+        let items = collect_method_summaries(part)
+        for j in 0..items.len() {
+            if merged.len() >= lim { break }
+            let item = items[j]
+            if seen.insert(item.slug.clone()) {
+                merged.push(item.clone())
+            }
+        }
+    }
+    merged
+}
+
+priv fn run_method_fts(
+    mut db: bsqlite.Database,
+    fts_expr: str,
+    scope_key: str,
+    lim: u64,
+) -> bsqlite.RowSet needs { std.sys.Fs } fails { MemError } {
+    db.query_params(
+        "SELECT m.id, m.slug, m.scope_key, m.summary, m.verify_cmd, m.pass_count, m.fail_count, m.last_verified_at FROM methods_fts f JOIN methods m ON m.seq = f.rowid WHERE methods_fts MATCH ? AND m.deleted = 0 AND (? = '' OR m.scope_key = '' OR m.scope_key = ?) ORDER BY CASE WHEN m.scope_key = ? AND ? != '' THEN 0 ELSE 1 END, bm25(methods_fts), m.pass_count DESC LIMIT ?",
+        [
+            bsqlite.OwnedVal.text(fts_expr),
+            bsqlite.OwnedVal.text(scope_key),
+            bsqlite.OwnedVal.text(scope_key),
+            bsqlite.OwnedVal.text(scope_key),
+            bsqlite.OwnedVal.text(scope_key),
+            bsqlite.OwnedVal.Int(lim.to_i64()),
+        ],
+    ) catch { e => fail bsql_err("search_methods fts5", e) }
+}
+
+// ============================================================
+// Skills Index (filesystem authoritative, runtime.db derived)
+// ============================================================
+
+pub fn Store.index_skills(mut s: Store, dirs: [(str, str)]) -> IndexReport needs { std.sys.Fs, std.sys.Clock } fails { MemError } {
+    let t0 = std.sys.Clock.now()
+    let now = now_secs()
+    let updated: u64 = 0
+    let unchanged: u64 = 0
+    let total: u64 = 0
+    let total_bytes: u64 = 0
+
+    let _ = s.runtime_db.exec("BEGIN IMMEDIATE;") catch { e => fail bsql_err("begin index_skills", e) }
+    for d in 0..dirs.len() {
+        let (dir_path, origin) = dirs[d]
+        let found = scan_skills_in_dir(dir_path, origin)
+        for i in 0..found.len() {
+            let sk = found[i]
+            total += 1
+            total_bytes += sk.size_bytes.to_u64()
+
+            let existing = s.runtime_db.query_params(
+                "SELECT seq, sha256 FROM skills_index WHERE name = ?",
+                [bsqlite.OwnedVal.text(sk.name)],
+            ) catch { e => { let _ = try s.runtime_db.exec("ROLLBACK;"); fail bsql_err("check skill", e) } }
+
+            if !existing.is_empty() && cell_str(existing, 0, 1) == sk.sha256 {
+                unchanged += 1
+                continue
+            }
+
+            let seq: i64 = if !existing.is_empty() {
+                let old_seq = cell_i64(existing, 0, 0)
+                let _ = s.runtime_db.exec_params(
+                    "UPDATE skills_index SET origin=?, uri=?, description=?, path=?, sha256=?, size_bytes=?, body=?, indexed_at=? WHERE name=?",
+                    [
+                        bsqlite.OwnedVal.text(sk.origin),
+                        bsqlite.OwnedVal.text(sk.uri),
+                        bsqlite.OwnedVal.text(sk.description),
+                        bsqlite.OwnedVal.text(sk.path),
+                        bsqlite.OwnedVal.text(sk.sha256),
+                        bsqlite.OwnedVal.Int(sk.size_bytes),
+                        bsqlite.OwnedVal.text(sk.body),
+                        bsqlite.OwnedVal.Int(now),
+                        bsqlite.OwnedVal.text(sk.name),
+                    ],
+                ) catch { e => { let _ = try s.runtime_db.exec("ROLLBACK;"); fail bsql_err("update skill", e) } }
+                let _ = s.runtime_db.exec_params(
+                    "DELETE FROM skills_fts WHERE rowid = ?",
+                    [bsqlite.OwnedVal.Int(old_seq)],
+                ) catch { e => { let _ = try s.runtime_db.exec("ROLLBACK;"); fail bsql_err("del skill fts", e) } }
+                old_seq
+            } else {
+                let _ = s.runtime_db.exec_params(
+                    "INSERT INTO skills_index (name, origin, uri, description, path, sha256, size_bytes, body, indexed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    [
+                        bsqlite.OwnedVal.text(sk.name),
+                        bsqlite.OwnedVal.text(sk.origin),
+                        bsqlite.OwnedVal.text(sk.uri),
+                        bsqlite.OwnedVal.text(sk.description),
+                        bsqlite.OwnedVal.text(sk.path),
+                        bsqlite.OwnedVal.text(sk.sha256),
+                        bsqlite.OwnedVal.Int(sk.size_bytes),
+                        bsqlite.OwnedVal.text(sk.body),
+                        bsqlite.OwnedVal.Int(now),
+                    ],
+                ) catch { e => { let _ = try s.runtime_db.exec("ROLLBACK;"); fail bsql_err("insert skill", e) } }
+                s.runtime_db.last_insert_rowid()
+            }
+
+            let _ = s.runtime_db.exec_params(
+                "INSERT INTO skills_fts (rowid, name, description, body) VALUES (?, ?, ?, ?)",
+                [
+                    bsqlite.OwnedVal.Int(seq),
+                    bsqlite.OwnedVal.text(sk.name),
+                    bsqlite.OwnedVal.text(sk.description),
+                    bsqlite.OwnedVal.text(sk.body),
+                ],
+            ) catch { e => { let _ = try s.runtime_db.exec("ROLLBACK;"); fail bsql_err("insert skill fts", e) } }
+            updated += 1
+        }
+    }
+    let _ = s.runtime_db.exec("COMMIT;") catch { e => fail bsql_err("commit index_skills", e) }
+    maybe_checkpoint(mut s)
+
+    IndexReport {
+        dirs_scanned: dirs.len(),
+        skills_total: total,
+        skills_updated: updated,
+        skills_unchanged: unchanged,
+        total_bytes: total_bytes,
+        elapsed_us: (std.sys.Clock.now() - t0) / 1000,
+    }
+}
+
+priv fn collect_skill_summaries(rows: bsqlite.RowSet) -> Vec<SkillSummary> {
+    let out: Vec<SkillSummary> = []
+    for i in 0..rows.len() {
+        out.push(SkillSummary {
+            name: cell_str(rows, i, 0),
+            origin: cell_str(rows, i, 1),
+            uri: cell_str(rows, i, 2),
+            description: cell_str(rows, i, 3),
+            path: cell_str(rows, i, 4),
+            sha256: cell_str(rows, i, 5),
+            size_bytes: cell_i64(rows, i, 6),
+        })
+    }
+    out
+}
+
+pub fn Store.search_skills(mut s: Store, query: str, limit: u64) -> Vec<SkillSummary> needs { std.sys.Fs } fails { MemError } {
+    let lim = if limit == 0 { 10 } else if limit > 100 { 100 } else { limit }
+    let terms = tokenize_fts_terms(query)
+    if terms.is_empty() {
+        let rows = s.runtime_db.query_params(
+            "SELECT name, origin, uri, description, path, sha256, size_bytes FROM skills_index ORDER BY name ASC LIMIT ?",
+            [bsqlite.OwnedVal.Int(lim.to_i64())],
+        ) catch { e => fail bsql_err("list skills", e) }
+        return collect_skill_summaries(rows)
+    }
+
+    let fts_and = build_fts_query(terms.view_of(), false)
+    let rows = s.runtime_db.query_params(
+        "SELECT s.name, s.origin, s.uri, s.description, s.path, s.sha256, s.size_bytes FROM skills_fts f JOIN skills_index s ON s.seq = f.rowid WHERE skills_fts MATCH ? ORDER BY bm25(skills_fts) LIMIT ?",
+        [bsqlite.OwnedVal.text(fts_and), bsqlite.OwnedVal.Int(lim.to_i64())],
+    ) catch { e => fail bsql_err("search_skills fts5", e) }
+    if !rows.is_empty() || terms.len() <= 1 {
+        return collect_skill_summaries(rows)
+    }
+
+    let merged: Vec<SkillSummary> = []
+    let seen = Set.new<str>()
+    for t in 0..terms.len() {
+        if merged.len() >= lim { break }
+        let single = "\"${terms[t]}\""
+        let part = s.runtime_db.query_params(
+            "SELECT s.name, s.origin, s.uri, s.description, s.path, s.sha256, s.size_bytes FROM skills_fts f JOIN skills_index s ON s.seq = f.rowid WHERE skills_fts MATCH ? ORDER BY bm25(skills_fts) LIMIT ?",
+            [bsqlite.OwnedVal.text(single), bsqlite.OwnedVal.Int(lim.to_i64())],
+        ) catch { e => fail bsql_err("search_skills fallback", e) }
+        let items = collect_skill_summaries(part)
+        for j in 0..items.len() {
+            if merged.len() >= lim { break }
+            let item = items[j]
+            if seen.insert(item.name.clone()) {
+                merged.push(item.clone())
+            }
+        }
+    }
+    merged
+}
+
+/// Lazily reads a skill's authoritative `SKILL.md` from disk and verifies its SHA-256 digest against the index.
+pub fn Store.get_skill(mut s: Store, name: str) -> Option<SkillFull> needs { std.sys.Fs } fails { MemError } {
+    let rows = s.runtime_db.query_params(
+        "SELECT name, origin, uri, description, path, sha256, size_bytes, body FROM skills_index WHERE name = ?",
+        [bsqlite.OwnedVal.text(name)],
+    ) catch { e => fail bsql_err("get_skill", e) }
+    if rows.is_empty() {
+        return .None
+    }
+    let path = cell_str(rows, 0, 4)
+    let indexed_sha = cell_str(rows, 0, 5)
+    let cached_body = cell_str(rows, 0, 7)
+
+    // Verify live file on disk (filesystem is authoritative)
+    let (live_body, disk_sha, size_bytes) = match try std.sys.Fs.read(path) {
+        .Ok(bytes) => {
+            let h = sha256_hex(bytes.view_of())
+            let txt = std.text.from_utf8_slice(bytes.view_of()) catch { _ => cached_body.clone() }
+            (move txt, move h, bytes.len().to_i64())
+        }
+        .Err(_) => (move cached_body, "", cell_i64(rows, 0, 6))
+    }
+    let verified = !disk_sha.is_empty() && disk_sha == indexed_sha
+
+    .Some(SkillFull {
+        name: cell_str(rows, 0, 0),
+        origin: cell_str(rows, 0, 1),
+        uri: cell_str(rows, 0, 2),
+        description: cell_str(rows, 0, 3),
+        path: move path,
+        sha256: move indexed_sha,
+        disk_sha256: move disk_sha,
+        verified: verified,
+        size_bytes: size_bytes,
+        body: move live_body,
+    })
+}
+
+// ============================================================
+// Rex Live Context (runtime.db only, rolling TTL)
+// ============================================================
+
+pub fn Store.ingest_rex_line(mut s: Store, line: str) -> bool needs { std.sys.Fs, std.sys.Clock } fails { MemError } {
+    let .Some(upd) = parse_rex_event_line(line) else {
+        return false
+    }
+    let ts = now_secs()
+    let _ = s.runtime_db.exec("BEGIN IMMEDIATE;") catch { e => fail bsql_err("begin rex ingest", e) }
+
+    if !upd.block_id.is_empty() {
+        if upd.closed {
+            let _ = try s.runtime_db.exec_params(
+                "DELETE FROM rex_blocks WHERE block_id = ?",
+                [bsqlite.OwnedVal.text(upd.block_id)],
+            )
+        } else {
+            let existing = s.runtime_db.query_params(
+                "SELECT session_id, label, pwd, foreground, program_status, last_exit, ports_json FROM rex_blocks WHERE block_id = ?",
+                [bsqlite.OwnedVal.text(upd.block_id)],
+            ) catch { e => { let _ = try s.runtime_db.exec("ROLLBACK;"); fail bsql_err("select rex_block", e) } }
+
+            let cur_session = if !existing.is_empty() { cell_str(existing, 0, 0) } else { "" }
+            let cur_label = if !existing.is_empty() { cell_str(existing, 0, 1) } else { "" }
+            let cur_pwd = if !existing.is_empty() { cell_str(existing, 0, 2) } else { "" }
+            let cur_fg = if !existing.is_empty() { cell_str(existing, 0, 3) } else { "" }
+            let cur_status = if !existing.is_empty() { cell_str(existing, 0, 4) } else { "" }
+            let cur_exit = if !existing.is_empty() { cell_i64(existing, 0, 5) } else { 0 }
+            let cur_ports = if !existing.is_empty() { cell_str(existing, 0, 6) } else { "[]" }
+
+            let new_session = if !upd.session_id.is_empty() { upd.session_id.clone() } else { move cur_session }
+            let new_label = upd.label ?? move cur_label
+            let new_pwd = upd.pwd ?? move cur_pwd
+            let new_fg = upd.foreground ?? move cur_fg
+            let new_status = upd.program_status ?? move cur_status
+            let new_exit = upd.exit_code ?? cur_exit
+            let new_ports = upd.ports_json ?? move cur_ports
+
+            let _ = s.runtime_db.exec_params(
+                "INSERT INTO rex_blocks (block_id, session_id, label, pwd, foreground, program_status, last_exit, ports_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(block_id) DO UPDATE SET session_id=excluded.session_id, label=excluded.label, pwd=excluded.pwd, foreground=excluded.foreground, program_status=excluded.program_status, last_exit=excluded.last_exit, ports_json=excluded.ports_json, updated_at=excluded.updated_at",
+                [
+                    bsqlite.OwnedVal.text(upd.block_id),
+                    bsqlite.OwnedVal.text(new_session),
+                    bsqlite.OwnedVal.text(new_label),
+                    bsqlite.OwnedVal.text(new_pwd),
+                    bsqlite.OwnedVal.text(new_fg),
+                    bsqlite.OwnedVal.text(new_status),
+                    bsqlite.OwnedVal.Int(new_exit),
+                    bsqlite.OwnedVal.text(new_ports),
+                    bsqlite.OwnedVal.Int(ts),
+                ],
+            ) catch { e => { let _ = try s.runtime_db.exec("ROLLBACK;"); fail bsql_err("upsert rex_block", e) } }
+        }
+    }
+
+    let _ = s.runtime_db.exec_params(
+        "INSERT INTO rex_events (session_id, block_id, event_type, detail, exit_code, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            bsqlite.OwnedVal.text(upd.session_id),
+            bsqlite.OwnedVal.text(upd.block_id),
+            bsqlite.OwnedVal.text(upd.event_type),
+            bsqlite.OwnedVal.text(upd.detail),
+            bsqlite.OwnedVal.Int(upd.exit_code ?? 0),
+            bsqlite.OwnedVal.Int(ts),
+        ],
+    ) catch { e => { let _ = try s.runtime_db.exec("ROLLBACK;"); fail bsql_err("insert rex_event", e) } }
+
+    // Bound rex_events ring buffer
+    let _ = try s.runtime_db.exec_params(
+        "DELETE FROM rex_events WHERE id NOT IN (SELECT id FROM rex_events ORDER BY id DESC LIMIT ?)",
+        [bsqlite.OwnedVal.Int(MAX_REX_EVENTS)],
+    )
+
+    let _ = s.runtime_db.exec("COMMIT;") catch { e => fail bsql_err("commit rex ingest", e) }
+    maybe_checkpoint(mut s)
+    true
+}
+
+pub fn Store.rex_context(
+    mut s: Store,
+    session_id: str,
+    pwd_prefix: str,
+    limit: u64,
+) -> RexContext needs { std.sys.Fs } fails { MemError } {
+    let lim = if limit == 0 { 10 } else if limit > 50 { 50 } else { limit }
+    let pwd_like = if pwd_prefix.is_empty() { "" } else { "${pwd_prefix}%" }
+
+    let block_rows = s.runtime_db.query_params(
+        "SELECT block_id, session_id, label, pwd, foreground, program_status, last_exit, ports_json, updated_at FROM rex_blocks WHERE (? = '' OR session_id = ?) AND (? = '' OR pwd LIKE ?) ORDER BY updated_at DESC LIMIT ?",
+        [
+            bsqlite.OwnedVal.text(session_id),
+            bsqlite.OwnedVal.text(session_id),
+            bsqlite.OwnedVal.text(pwd_like),
+            bsqlite.OwnedVal.text(pwd_like),
+            bsqlite.OwnedVal.Int(lim.to_i64()),
+        ],
+    ) catch { e => fail bsql_err("query rex_blocks", e) }
+
+    let blocks: Vec<RexBlock> = []
+    for i in 0..block_rows.len() {
+        blocks.push(RexBlock {
+            block_id: cell_str(block_rows, i, 0),
+            session_id: cell_str(block_rows, i, 1),
+            label: cell_str(block_rows, i, 2),
+            pwd: cell_str(block_rows, i, 3),
+            foreground: cell_str(block_rows, i, 4),
+            program_status: cell_str(block_rows, i, 5),
+            last_exit: cell_i64(block_rows, i, 6),
+            ports_json: cell_str(block_rows, i, 7),
+            updated_at: cell_i64(block_rows, i, 8),
+        })
+    }
+
+    let ev_rows = s.runtime_db.query_params(
+        "SELECT session_id, block_id, event_type, detail, exit_code, created_at FROM rex_events WHERE (? = '' OR session_id = ?) ORDER BY id DESC LIMIT ?",
+        [
+            bsqlite.OwnedVal.text(session_id),
+            bsqlite.OwnedVal.text(session_id),
+            bsqlite.OwnedVal.Int(lim.to_i64()),
+        ],
+    ) catch { e => fail bsql_err("query rex_events", e) }
+
+    let events: Vec<RexEvent> = []
+    for i in 0..ev_rows.len() {
+        events.push(RexEvent {
+            session_id: cell_str(ev_rows, i, 0),
+            block_id: cell_str(ev_rows, i, 1),
+            event_type: cell_str(ev_rows, i, 2),
+            detail: cell_str(ev_rows, i, 3),
+            exit_code: cell_i64(ev_rows, i, 4),
+            created_at: cell_i64(ev_rows, i, 5),
+        })
+    }
+
+    RexContext { blocks: move blocks, recent_events: move events }
+}
+
+// ============================================================
+// Compact Session Brief & Unified Search
+// ============================================================
+
+pub fn Store.brief(
+    mut s: Store,
+    scope_key: str,
+    query: str,
+    session_id: str,
+    max_items: u64,
+) -> BriefResult needs { std.sys.Fs, std.sys.Clock } fails { MemError } {
+    let lim = if max_items == 0 { 5 } else if max_items > 15 { 15 } else { max_items }
+    let memories = s.search_memories(query, scope_key, "", lim)?
+    let methods = s.search_methods(query, scope_key, lim)?
+    let skills = if query.trim().is_empty() {
+        s.search_skills(scope_key, lim)?
+    } else {
+        s.search_skills(query, lim)?
+    }
+    let rex = s.rex_context(session_id, "", lim)?
+
+    let md = "# Session Brief"
+    if !scope_key.is_empty() {
+        md.push(" (${scope_key})")
+    }
+    md.push("\n")
+
+    if !memories.is_empty() {
+        md.push("\n## Memories (${memories.len()})\n")
+        for i in 0..memories.len() {
+            let m = memories[i]
+            md.push("- [${m.id}] (${m.kind}/${m.scope}) **${m.title}**: ${m.snippet}\n")
+        }
+    }
+    if !methods.is_empty() {
+        md.push("\n## Methods (${methods.len()})\n")
+        for i in 0..methods.len() {
+            let m = methods[i]
+            md.push("- `${m.slug}` (${m.pass_count}✓/${m.fail_count}✗): ${m.summary}\n")
+        }
+    }
+    if !skills.is_empty() {
+        md.push("\n## Matching Skills (${skills.len()} — call skill_get to load)\n")
+        for i in 0..skills.len() {
+            let sk = skills[i]
+            let short_desc = make_snippet(sk.description, 100)
+            md.push("- `skill://${sk.name}` (${sk.size_bytes}B): ${short_desc}\n")
+        }
+    }
+    if !rex.blocks.is_empty() {
+        md.push("\n## Active Rex Panes (${rex.blocks.len()})\n")
+        for i in 0..rex.blocks.len() {
+            let b = rex.blocks[i]
+            md.push("- `${b.block_id}` cwd=`${b.pwd}` fg=`${b.foreground}` exit=${b.last_exit}\n")
+        }
+    }
+
+    BriefResult {
+        scope_key: scope_key.clone(),
+        memories: move memories,
+        methods: move methods,
+        skills: move skills,
+        rex: move rex,
+        markdown: move md,
+    }
+}
+
+pub fn Store.unified_search(
+    mut s: Store,
+    query: str,
+    scope_key: str,
+    kind_filter: str,
+    limit: u64,
+) -> UnifiedSearchResult needs { std.sys.Fs, std.sys.Clock } fails { MemError } {
+    let t0 = std.sys.Clock.now()
+    let memories = if kind_filter == "" || kind_filter == "all" || kind_filter == "memory" {
+        s.search_memories(query, scope_key, "", limit)?
+    } else {
+        []
+    }
+    let methods = if kind_filter == "" || kind_filter == "all" || kind_filter == "method" {
+        s.search_methods(query, scope_key, limit)?
+    } else {
+        []
+    }
+    let skills = if kind_filter == "" || kind_filter == "all" || kind_filter == "skill" {
+        s.search_skills(query, limit)?
+    } else {
+        []
+    }
+    UnifiedSearchResult {
+        query: query.clone(),
+        memories: move memories,
+        methods: move methods,
+        skills: move skills,
+        elapsed_us: (std.sys.Clock.now() - t0) / 1000,
+    }
+}
+
+pub fn Store.stats(mut s: Store) -> StoreStats needs { std.sys.Fs } {
+    let bytes_rows = s.runtime_db.query("SELECT COALESCE(SUM(size_bytes), 0) FROM skills_index") catch { _ => return empty_stats(s.data_dir) }
+    let skill_bytes = if bytes_rows.is_empty() { 0 } else { cell_i64(bytes_rows, 0, 0) }
+    StoreStats {
+        data_dir: s.data_dir.clone(),
+        memories_count: row_count(mut s.state_db, "memories WHERE deleted = 0 AND superseded_by IS NULL"),
+        methods_count: row_count(mut s.state_db, "methods WHERE deleted = 0"),
+        method_runs_count: row_count(mut s.state_db, "method_runs"),
+        skills_count: row_count(mut s.runtime_db, "skills_index"),
+        skills_total_bytes: skill_bytes,
+        rex_blocks_count: row_count(mut s.runtime_db, "rex_blocks"),
+        rex_events_count: row_count(mut s.runtime_db, "rex_events"),
+    }
+}
+
+priv fn empty_stats(dir: str) -> StoreStats {
+    StoreStats {
+        data_dir: dir.clone(),
+        memories_count: 0,
+        methods_count: 0,
+        method_runs_count: 0,
+        skills_count: 0,
+        skills_total_bytes: 0,
+        rex_blocks_count: 0,
+        rex_events_count: 0,
+    }
+}

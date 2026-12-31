@@ -1,0 +1,202 @@
+namespace bloodtest
+
+pub const DEFAULT_CONFIG_FILE: str = "bloodtest.json"
+
+@derive(std.Json, Eq, Show)
+pub struct SessionRootConfig {
+    pub path: str = ""
+    pub harness: str = "omp"
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SkillDirConfig {
+    pub path: str = ""
+    pub origin: str = "user"
+}
+
+@derive(std.Json, Eq, Show)
+pub struct FrustrationConfig {
+    pub medium_threshold: f64 = 0.45
+    pub high_threshold: f64 = 0.70
+    pub critical_threshold: f64 = 0.85
+    pub active_window_secs: u64 = 180
+    pub ignore_subagent_turn0: bool = true
+}
+
+@derive(std.Json, Eq, Show)
+pub struct WidgetConfig {
+    pub auto_sync: bool = true
+    pub output_path: str = ""
+    pub refresh_seconds: u64 = 15
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AppConfigFile {
+    pub data_dir: str = ""
+    pub port: u16 = 7337
+    pub watch_poll_ms: u64 = 1500
+    pub session_roots: Vec<SessionRootConfig> = []
+    pub skill_dirs: Vec<SkillDirConfig> = []
+    pub frustration: FrustrationConfig = FrustrationConfig {}
+    pub widget: WidgetConfig = WidgetConfig {}
+}
+
+@derive(std.Json, Eq, Show)
+pub struct EffectiveConfig {
+    pub config_path: str
+    pub data_dir: str
+    pub port: u16
+    pub watch_poll_ms: u64
+    pub session_roots: Vec<SessionRootConfig>
+    pub skill_dirs: Vec<SkillDirConfig>
+    pub frustration: FrustrationConfig
+    pub widget: WidgetConfig
+}
+
+pub fn expand_tilde(path: str) -> str needs { std.sys.Env } {
+    if path == "~" {
+        return std.sys.Env.var("HOME") ?? path.clone()
+    }
+    if path.starts_with("~/") {
+        let home = std.sys.Env.var("HOME") ?? ""
+        if !home.is_empty() {
+            return std.path.join(home, path[2..].clone())
+        }
+    }
+    path.clone()
+}
+
+pub fn default_config_roots() -> Vec<SessionRootConfig> {
+    [
+        SessionRootConfig { path: "~/.omp/agent/sessions", harness: "omp" },
+        SessionRootConfig { path: "~/.claude/projects", harness: "claude" },
+        SessionRootConfig { path: "~/.codex/sessions", harness: "codex" },
+    ]
+}
+
+pub fn default_config_skill_dirs() -> Vec<SkillDirConfig> {
+    [
+        SkillDirConfig { path: "~/.agents/skills", origin: "user" },
+    ]
+}
+
+pub fn resolve_existing_roots(cfg: EffectiveConfig) -> Vec<(str, str)> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    for i in 0..cfg.session_roots.len() {
+        let r = cfg.session_roots[i]
+        let p = expand_tilde(r.path)
+        if !p.is_empty() && (try std.sys.Fs.stat(p)) is .Ok(_) {
+            out.push((move p, r.harness.clone()))
+        }
+    }
+    out
+}
+
+pub fn resolve_existing_skill_dirs(cfg: EffectiveConfig) -> Vec<(str, str)> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    for i in 0..cfg.skill_dirs.len() {
+        let d = cfg.skill_dirs[i]
+        let p = expand_tilde(d.path)
+        if !p.is_empty() && (try std.sys.Fs.stat(p)) is .Ok(_) {
+            out.push((move p, d.origin.clone()))
+        }
+    }
+    out
+}
+
+pub fn load_effective_config(
+    explicit_config_path: Option<str>,
+    no_config: bool,
+    cli_data: Option<str>,
+    cli_port: Option<u16>,
+    cli_watch_ms: Option<u64>,
+) -> EffectiveConfig needs { std.sys.Env, std.sys.Fs } {
+    let cfg_path = "".clone()
+    let raw = AppConfigFile {}
+
+    if !no_config {
+        let candidate = match explicit_config_path {
+            .Some(p) if !p.is_empty() => p.clone(),
+            _ => match std.sys.Env.var("BLOODTEST_CONFIG") {
+                .Some(ep) if !ep.is_empty() => ep,
+                _ => {
+                    if (try std.sys.Fs.stat("bloodtest.local.json")) is .Ok(_) {
+                        "bloodtest.local.json".clone()
+                    } else if (try std.sys.Fs.stat(DEFAULT_CONFIG_FILE)) is .Ok(_) {
+                        DEFAULT_CONFIG_FILE.clone()
+                    } else {
+                        "".clone()
+                    }
+                }
+            }
+        }
+        if !candidate.is_empty() {
+            let txt_opt: Option<str> = try std.sys.Fs.read_text(candidate)
+            if txt_opt is .Some(txt) {
+                if (try std.json.decode<AppConfigFile>(txt)) is .Ok(parsed) {
+                    raw = move parsed
+                    cfg_path = move candidate
+                }
+            }
+        }
+    }
+
+    // Precedence: CLI > Env > JSON > Default
+    let data_raw = match cli_data {
+        .Some(d) if !d.is_empty() => d.clone(),
+        _ => match std.sys.Env.var("BLOODTEST_DIR") {
+            .Some(ed) if !ed.is_empty() => ed,
+            _ => if !raw.data_dir.is_empty() { raw.data_dir.clone() } else { "~/.bloodtest".clone() }
+        }
+    }
+    let data_dir = expand_tilde(data_raw)
+
+    let port = match cli_port {
+        .Some(p) if p > 0 => p,
+        _ => match std.sys.Env.var("BLOODTEST_PORT") {
+            .Some(ep) if !ep.is_empty() => (std.num.parse_u64(ep) catch { _ => raw.port.to_u64() }).to_u16(),
+            _ => if raw.port > 0 { raw.port } else { 7337u16 }
+        }
+    }
+
+    let watch_poll_ms = match cli_watch_ms {
+        .Some(ms) => ms,
+        _ => match std.sys.Env.var("BLOODTEST_WATCH_MS") {
+            .Some(em) if !em.is_empty() => std.num.parse_u64(em) catch { _ => raw.watch_poll_ms },
+            _ => raw.watch_poll_ms,
+        }
+    }
+
+    let session_roots = if raw.session_roots.is_empty() {
+        default_config_roots()
+    } else {
+        raw.session_roots.clone()
+    }
+
+    let skill_dirs = if raw.skill_dirs.is_empty() {
+        default_config_skill_dirs()
+    } else {
+        raw.skill_dirs.clone()
+    }
+
+    let widget_out = if !raw.widget.output_path.is_empty() {
+        expand_tilde(raw.widget.output_path)
+    } else {
+        expand_tilde("~/.config/bloodtest/widget.json")
+    }
+
+    EffectiveConfig {
+        config_path: move cfg_path,
+        data_dir: move data_dir,
+        port: port,
+        watch_poll_ms: watch_poll_ms,
+        session_roots: move session_roots,
+        skill_dirs: move skill_dirs,
+        frustration: raw.frustration,
+        widget: WidgetConfig {
+            auto_sync: raw.widget.auto_sync,
+            output_path: move widget_out,
+            refresh_seconds: if raw.widget.refresh_seconds > 0 { raw.widget.refresh_seconds } else { 15u64 },
+        },
+    }
+}

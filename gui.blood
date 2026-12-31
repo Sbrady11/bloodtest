@@ -1,0 +1,671 @@
+namespace bloodtest
+
+@derive(Copy, Eq, Show)
+priv enum AppWin { Main }
+
+@derive(Copy, Eq, Show)
+pub enum GuiNav {
+    All,
+    Friction,
+    SilentThrash,
+    ActiveNow,
+}
+
+@derive(Copy, Eq, Show)
+pub enum GuiTheme {
+    Light,
+    Dark,
+}
+
+pub enum GuiMsg {
+    SetNav { nav: GuiNav },
+    SelectSession { idx: u64 },
+    ToggleTheme,
+    ToggleAuto,
+    Refresh,
+    AutoTick,
+    OpenWebUi,
+    SaveLesson,
+    Quit,
+}
+
+priv struct GuiState {
+    cfg: EffectiveConfig
+    roots: Vec<(str, str)>
+    theme: GuiTheme
+    nav: GuiNav
+    auto_refresh: bool
+    insights: Option<FrustrationInsights>
+    sessions: Vec<SessionSummary>
+    selected_idx: u64
+    selected_detail: Option<SessionDetail>
+    notice: str
+    list_rev: u64
+    detail_rev: u64
+}
+
+priv fn new_gui_state(move cfg: EffectiveConfig, move roots: Vec<(str, str)>) -> GuiState {
+    GuiState {
+        cfg: move cfg,
+        roots: move roots,
+        theme: .Light,
+        nav: .Friction,
+        auto_refresh: true,
+        insights: .None,
+        sessions: [],
+        selected_idx: 0,
+        selected_detail: .None,
+        notice: "Ready",
+        list_rev: 1,
+        detail_rev: 1,
+    }
+}
+
+priv fn kit_theme(t: GuiTheme) -> ui.tokens.Theme {
+    match t {
+        .Light => .Light,
+        .Dark => .Dark,
+    }
+}
+
+priv fn filtered_sessions(s: GuiState) -> Vec<SessionSummary> {
+    let out: Vec<SessionSummary> = []
+    for i in 0..s.sessions.len() {
+        let item = s.sessions[i]
+        let keep = match s.nav {
+            .All => true,
+            .Friction => item.max_frustration >= s.cfg.frustration.medium_threshold,
+            .SilentThrash => item.max_trace_friction >= s.cfg.frustration.medium_threshold && item.max_user_frustration < s.cfg.frustration.medium_threshold,
+            .ActiveNow => i < 6,
+        }
+        if keep {
+            out.push(item.clone())
+        }
+    }
+    out
+}
+
+priv fn severity_tone(sev: str) -> ui.kit.BadgeTone {
+    if sev == "critical" || sev == "high" { return .Danger }
+    if sev == "medium" { return .Warn }
+    if sev == "low" || sev == "none" { return .Ok }
+    .Neutral
+}
+
+priv fn fmt_cost(v: f64) -> str {
+    let cents = (v * 100.0 + 0.5).to_i64()
+    let d = cents / 100
+    let c = cents % 100
+    let cs = if c < 10 { "0${c}" } else { "${c}" }
+    "$${d}.${cs}"
+}
+
+priv fn fmt_pct(v: f64) -> str {
+    let p = (v * 100.0 + 0.5).to_i64()
+    "${p}%"
+}
+
+priv fn sync_gui_now(mut s: GuiState, mut sessions: SessionStore) needs { std.sys.Fs, std.sys.Clock } {
+    match try sessions.index_roots(s.roots.view_of(), false) {
+        .Ok(rep) => {
+            let ms = rep.total_us / 1000
+            if rep.files_indexed > 0 || s.insights.is_none() {
+                if (try sessions.frustration_insights(12)) is .Ok(ins) {
+                    s.insights = .Some(move ins)
+                }
+                if (try sessions.list_sessions("", "", 0.0, "", "recent", 80)) is .Ok(rows) {
+                    s.sessions = move rows
+                    s.list_rev += 1
+                }
+                if s.cfg.widget.auto_sync && !s.cfg.widget.output_path.is_empty() {
+                    let now_s = std.sys.Clock.wall().ns / 1_000_000_000
+                    if (try build_widget_snapshot(mut sessions, now_s, s.cfg.frustration.active_window_secs)) is .Ok(snap) {
+                        let _ = try write_widget_snapshot(s.cfg.widget.output_path, snap)
+                    }
+                }
+                let rows = filtered_sessions(s)
+                if s.selected_detail.is_none() && !rows.is_empty() {
+                    s.selected_idx = 0
+                    if (try sessions.get_session_detail(rows[0].session_id)) is .Ok(.Some(det)) {
+                        s.selected_detail = .Some(move det)
+                        s.detail_rev += 1
+                    }
+                }
+                s.notice = if rep.files_indexed > 0 {
+                    "Updated ${rep.files_indexed} file(s) (${ms} ms)"
+                } else {
+                    "Listening (${ms} ms)"
+                }
+            }
+        }
+        .Err(e) => {
+            s.notice = e.message
+        }
+    }
+}
+
+priv fn open_web_browser(port: u16) needs { std.sys.Process } {
+    let url = "http://127.0.0.1:${port}/"
+    let cmd = std.sys.Command {
+        program: "open",
+        args: [move url],
+        cwd: "",
+        stdout: .Capture,
+        stderr: .Capture,
+        timeout_ns: 5_000_000_000,
+    }
+    let _ = try { std.sys.Process.run(cmd)?; true } catch {
+        std.sys.Nonzero { .. } | std.sys.IoError { .. } => false,
+    }
+}
+
+priv fn gui_update(
+    mut s: GuiState,
+    mut store: Store,
+    mut sessions: SessionStore,
+    move msg: GuiMsg,
+    mut cmds: ui.Cmds<GuiMsg>,
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    match move msg {
+        .SetNav { nav } => {
+            s.nav = nav
+            s.selected_idx = 0
+            s.list_rev += 1
+            let rows = filtered_sessions(s)
+            if !rows.is_empty() {
+                if (try sessions.get_session_detail(rows[0].session_id)) is .Ok(.Some(det)) {
+                    s.selected_detail = .Some(move det)
+                    s.detail_rev += 1
+                }
+            }
+        }
+        .SelectSession { idx } => {
+            s.selected_idx = idx
+            s.list_rev += 1
+            let rows = filtered_sessions(s)
+            if idx < rows.len() {
+                if (try sessions.get_session_detail(rows[idx].session_id)) is .Ok(.Some(det)) {
+                    s.selected_detail = .Some(move det)
+                    s.detail_rev += 1
+                }
+            }
+        }
+        .ToggleTheme => {
+            s.theme = match s.theme {
+                .Light => .Dark,
+                .Dark => .Light,
+            }
+            s.list_rev += 1
+            s.detail_rev += 1
+        }
+        .ToggleAuto => {
+            s.auto_refresh = !s.auto_refresh
+            s.notice = if s.auto_refresh { "Listening" } else { "Paused" }
+        }
+        .Refresh => {
+            sync_gui_now(mut s, mut sessions)
+        }
+        .AutoTick => {
+            if s.auto_refresh {
+                sync_gui_now(mut s, mut sessions)
+            }
+        }
+        .OpenWebUi => {
+            open_web_browser(s.cfg.port)
+        }
+        .SaveLesson => {
+            if s.selected_detail is .Some(det) {
+                let s0 = det.session
+                let title = "Lesson from ${s0.title}"
+                let body = "Session had ${s0.frustrated_turns} flagged turn(s) and ${s0.tool_errors} tool error(s). Review failing tool calls and add a guardrail."
+                match try store.put_memory(MemoryInput {
+                    scope: "global",
+                    kind: "decision",
+                    title: title.clone(),
+                    body: move body,
+                    tags: ["guardrail", "desktop"],
+                    source: "desktop_gui",
+                }) {
+                    .Ok(_) => { s.notice = "Saved rule: ${title}" }
+                    .Err(e) => { s.notice = e.message }
+                }
+            }
+        }
+        .Quit => {
+            cmds.quit()
+        }
+    }
+}
+
+priv struct Palette {
+    bg: ui.Color
+    surface: ui.Color
+    elevated: ui.Color
+    border: ui.Color
+    ink: ui.Color
+    ink_2: ui.Color
+    ink_3: ui.Color
+    accent: ui.Color
+    accent_soft: ui.Color
+    ok: ui.Color
+    warn: ui.Color
+    danger: ui.Color
+    danger_soft: ui.Color
+}
+
+priv fn palette_for(t: GuiTheme) -> Palette {
+    match t {
+        .Light => Palette {
+            bg: ui.Color.from_rgb(0xf3f6fb, 1.0),
+            surface: ui.Color.from_rgb(0xffffff, 1.0),
+            elevated: ui.Color.from_rgb(0xf8fafd, 1.0),
+            border: ui.Color.from_rgb(0xe2e6ee, 1.0),
+            ink: ui.Color.from_rgb(0x0f172a, 1.0),
+            ink_2: ui.Color.from_rgb(0x5b616e, 1.0),
+            ink_3: ui.Color.from_rgb(0x838a96, 1.0),
+            accent: ui.Color.from_rgb(0x2f6fd0, 1.0),
+            accent_soft: ui.Color.from_rgb(0xeaf1fc, 1.0),
+            ok: ui.Color.from_rgb(0x12855f, 1.0),
+            warn: ui.Color.from_rgb(0xb45309, 1.0),
+            danger: ui.Color.from_rgb(0xdc2626, 1.0),
+            danger_soft: ui.Color.from_rgb(0xfff1f2, 1.0),
+        },
+        .Dark => Palette {
+            bg: ui.Color.from_rgb(0x0f1115, 1.0),
+            surface: ui.Color.from_rgb(0x171a21, 1.0),
+            elevated: ui.Color.from_rgb(0x1d212b, 1.0),
+            border: ui.Color.from_rgb(0x2a2f3a, 1.0),
+            ink: ui.Color.from_rgb(0xe8eaed, 1.0),
+            ink_2: ui.Color.from_rgb(0x9aa3b2, 1.0),
+            ink_3: ui.Color.from_rgb(0x6b7280, 1.0),
+            accent: ui.Color.from_rgb(0x4f8cff, 1.0),
+            accent_soft: ui.Color.from_rgb(0x1e2b45, 1.0),
+            ok: ui.Color.from_rgb(0x34d399, 1.0),
+            warn: ui.Color.from_rgb(0xfbbf24, 1.0),
+            danger: ui.Color.from_rgb(0xf87171, 1.0),
+            danger_soft: ui.Color.from_rgb(0x2c181b, 1.0),
+        },
+    }
+}
+
+priv fn draw_desktop(s: GuiState, mut v: ui.View<GuiMsg>) {
+    let p = palette_for(s.theme)
+    let kt = kit_theme(s.theme)
+
+    let root_st = v.style(ui.Style { bg: .Some(p.bg) })
+    let side_st = v.style(ui.Style {
+        bg: .Some(p.elevated),
+        pad: ui.Insets { top: 44.0, left: 14.0, right: 14.0, bottom: 14.0 },
+    })
+    let top_st = v.style(ui.Style { bg: .Some(p.surface), pad: ui.Insets.xy(16.0, 10.0) })
+    let insp_st = v.style(ui.Style { bg: .Some(p.surface), pad: ui.Insets.all(16.0) })
+    let div_st = v.style(ui.Style { bg: .Some(p.border) })
+    let card_st = v.style(ui.Style {
+        bg: .Some(p.surface),
+        border: .Some(p.border),
+        border_w: 1.0,
+        radius: 10.0,
+        pad: ui.Insets.all(12.0),
+    })
+    let card_danger_st = v.style(ui.Style {
+        bg: .Some(p.danger_soft),
+        border: .Some(p.danger),
+        border_w: 1.0,
+        radius: 10.0,
+        pad: ui.Insets.all(12.0),
+    })
+    let nav_idle = v.style(ui.Style { radius: 8.0, pad: ui.Insets.xy(10.0, 7.0) })
+    let nav_on = v.style(ui.Style { bg: .Some(p.surface), border: .Some(p.border), border_w: 1.0, radius: 8.0, pad: ui.Insets.xy(10.0, 7.0) })
+    let row_idle = v.style(ui.Style { bg: .Some(p.surface), border: .Some(p.border), border_w: 1.0, radius: 9.0, pad: ui.Insets.xy(12.0, 10.0) })
+    let row_sel = v.style(ui.Style { bg: .Some(p.accent_soft), border: .Some(p.accent), border_w: 1.0, radius: 9.0, pad: ui.Insets.xy(12.0, 10.0) })
+
+    let brand_st = v.style(ui.Style { color: .Some(p.ink), font: ui.Font { size_pt: 15.0, face: ui.FACE_BOLD } })
+    let h2_st = v.style(ui.Style { color: .Some(p.ink), font: ui.Font { size_pt: 14.0, face: ui.FACE_SEMIBOLD } })
+    let title_st = v.style(ui.Style { color: .Some(p.ink), font: ui.Font { size_pt: 12.5, face: ui.FACE_SEMIBOLD } })
+    let body_st = v.style(ui.Style { color: .Some(p.ink), font: ui.Font { size_pt: 12.0, face: ui.FACE_REGULAR } })
+    let muted_st = v.style(ui.Style { color: .Some(p.ink_2), font: ui.Font { size_pt: 11.5, face: ui.FACE_REGULAR } })
+    let mono_st = v.style(ui.Style { color: .Some(p.ink_2), font: ui.Font { size_pt: 11.0, face: ui.FACE_MONO, tabular_digits: true } })
+    let metric_st = v.style(ui.Style { color: .Some(p.ink), font: ui.Font { size_pt: 18.0, face: ui.FACE_BOLD, tabular_digits: true } })
+    let metric_err_st = v.style(ui.Style { color: .Some(p.danger), font: ui.Font { size_pt: 18.0, face: ui.FACE_BOLD, tabular_digits: true } })
+    let dot_ok = v.style(ui.Style { bg: .Some(p.ok), radius: 4.0 })
+    let dot_warn = v.style(ui.Style { bg: .Some(p.warn), radius: 4.0 })
+    let dot_err = v.style(ui.Style { bg: .Some(p.danger), radius: 4.0 })
+
+    v.key(ui.KeyIn.Char { ch: 'r' }, ui.Mods { cmd: true }, .Refresh)
+    v.key(ui.KeyIn.Char { ch: 't' }, ui.Mods { cmd: true }, .ToggleTheme)
+    v.key(ui.KeyIn.Char { ch: 'o' }, ui.Mods { cmd: true }, .OpenWebUi)
+    v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
+
+    let rows = filtered_sessions(s)
+
+    v.row("root", ui.Box { h: .Fill, gap: 0.0, style: root_st }) { mut v =>
+        // Column 1: Sidebar
+        v.col("sidebar", ui.Box { w: .Fixed { pt: 232.0 }, h: .Fill, gap: 12.0, style: side_st }) { mut v =>
+            v.row("sb_head", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.text("sb_brand", "BloodTest", brand_st)
+                ui.kit.button(mut v, "sb_sync", "Sync", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, kt, .Refresh)
+            }
+
+            let tot_s: i64 = match s.insights { .Some(ins) => ins.total_sessions, .None => 0 }
+            let fric_s: i64 = match s.insights { .Some(ins) => ins.frustrated_sessions, .None => 0 }
+            let thr_s: i64 = match s.insights { .Some(ins) => ins.silent_thrash_sessions, .None => 0 }
+
+            v.col("sb_nav", ui.Box { gap: 4.0 }) { mut v =>
+                v.row("n_fric", ui.Box { align: .Center, justify: .SpaceBetween, style: if s.nav == .Friction { nav_on } else { nav_idle } }) { mut v =>
+                    v.on_click(.SetNav { nav: .Friction })
+                    v.text("n_fl", "Friction", title_st)
+                    v.text("n_fc", "${fric_s}", mono_st)
+                }
+                v.row("n_thr", ui.Box { align: .Center, justify: .SpaceBetween, style: if s.nav == .SilentThrash { nav_on } else { nav_idle } }) { mut v =>
+                    v.on_click(.SetNav { nav: .SilentThrash })
+                    v.text("n_tl", "Silent Thrash", title_st)
+                    v.text("n_tc", "${thr_s}", mono_st)
+                }
+                v.row("n_all", ui.Box { align: .Center, justify: .SpaceBetween, style: if s.nav == .All { nav_on } else { nav_idle } }) { mut v =>
+                    v.on_click(.SetNav { nav: .All })
+                    v.text("n_al", "All Sessions", title_st)
+                    v.text("n_ac", "${tot_s}", mono_st)
+                }
+                v.row("n_act", ui.Box { align: .Center, justify: .SpaceBetween, style: if s.nav == .ActiveNow { nav_on } else { nav_idle } }) { mut v =>
+                    v.on_click(.SetNav { nav: .ActiveNow })
+                    v.text("n_rl", "Recent", title_st)
+                    v.text("n_rc", "6", mono_st)
+                }
+            }
+
+            if s.insights is .Some(ins) {
+                v.rect("sb_d1", ui.Box { h: .Fixed { pt: 1.0 }, style: div_st })
+                v.col("sb_kpi", ui.Box { gap: 6.0, style: card_st }) { mut v =>
+                    v.text("sk_l1", "Tool errors", muted_st)
+                    v.text("sk_v1", "${ins.total_tool_errors} / ${ins.total_tool_calls}", metric_err_st)
+                    v.text("sk_l2", "Tracked spend", muted_st)
+                    v.text("sk_v2", fmt_cost(ins.total_cost_usd), metric_st)
+                }
+            }
+
+            v.spacer("sb_sp", .Fixed { pt: 1.0 }, .Fill)
+
+            v.col("sb_foot", ui.Box { gap: 6.0 }) { mut v =>
+                v.rect("sb_d2", ui.Box { h: .Fixed { pt: 1.0 }, style: div_st })
+                v.row("sb_btns", ui.Box { align: .Center, justify: .SpaceBetween, gap: 6.0 }) { mut v =>
+                    ui.kit.button(mut v, "sb_web", "Web UI", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, kt, .OpenWebUi)
+                    ui.kit.button(mut v, "sb_th", match s.theme { .Light => "Dark", .Dark => "Light" }, ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, kt, .ToggleTheme)
+                }
+                v.text("sb_st", s.notice, mono_st)
+            }
+        }
+
+        v.rect("vd1", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: div_st })
+
+        // Right Workspace: Topbar + Master/Detail Split
+        v.col("work", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+            v.row("top", ui.Box { h: .Fixed { pt: 50.0 }, align: .Center, justify: .SpaceBetween, style: top_st }) { mut v =>
+                let nav_t = match s.nav {
+                    .Friction => "Flagged Sessions",
+                    .SilentThrash => "Silent Agent Thrash",
+                    .All => "All Sessions",
+                    .ActiveNow => "Recent Sessions",
+                }
+                v.text("top_t", "${nav_t} (${rows.len()})", h2_st)
+                v.row("top_r", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                    ui.kit.button(mut v, "top_auto", if s.auto_refresh { "Listening" } else { "Paused" }, ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, kt, .ToggleAuto)
+                    ui.kit.button(mut v, "top_save", "Save lesson", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, kt, .SaveLesson)
+                }
+            }
+            v.rect("hd1", ui.Box { h: .Fixed { pt: 1.0 }, style: div_st })
+
+            v.row("split", ui.Box { h: .Fill, gap: 0.0 }) { mut v =>
+                // Column 2: Session List
+                v.scroll("list_scroll", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+                    v.col_rev("list_rev", s.list_rev, ui.Box { gap: 8.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                        if rows.is_empty() {
+                            v.text("empty_l", "No sessions match this view.", muted_st)
+                        } else {
+                            let max_show = std.num.min(rows.len(), 60)
+                            for i in 0..max_show {
+                                let item = rows[i]
+                                let is_sel = i == s.selected_idx
+                                let ds = if item.severity == "critical" || item.severity == "high" { dot_err } else if item.severity == "medium" { dot_warn } else { dot_ok }
+                                v.col_ix(i, ui.Box { gap: 4.0, style: if is_sel { row_sel } else { row_idle } }) { mut v =>
+                                    v.on_click(.SelectSession { idx: i })
+                                    v.row("sr_t", ui.Box { align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
+                                        v.row("sr_l", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+                                            v.rect("sr_d", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, style: ds })
+                                            v.text("sr_ti", item.title, title_st)
+                                        }
+                                        if item.max_frustration >= 0.45 {
+                                            ui.kit.badge(mut v, "sr_b", fmt_pct(item.max_frustration), severity_tone(item.severity), kt)
+                                        }
+                                    }
+                                    v.row("sr_m", ui.Box { align: .Center, justify: .SpaceBetween, gap: 10.0 }) { mut v =>
+                                        v.text("sr_c", "${item.turns_count} turns   ${item.tool_errors} errors", muted_st)
+                                        v.text("sr_s", fmt_cost(item.total_cost_usd), mono_st)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                v.rect("vd2", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: div_st })
+
+                // Column 3: Session & Turn Inspector
+                v.scroll("insp_scroll", ui.Box { w: .Fixed { pt: 440.0 }, h: .Fill, style: insp_st }) { mut v =>
+                    v.col_rev("insp_rev", s.detail_rev, ui.Box { gap: 12.0 }) { mut v =>
+                        match s.selected_detail {
+                            .None => {
+                                v.text("no_det", "Select a session to inspect flagged turns.", muted_st)
+                            }
+                            .Some(det) => {
+                                let sess = det.session
+                                v.text("d_title", sess.title, h2_st)
+                                v.text("d_meta", "${sess.model}   ${sess.turns_count} turns   ${sess.tool_errors} errors   ${fmt_cost(sess.total_cost_usd)}", mono_st)
+                                v.rect("d_div", ui.Box { h: .Fixed { pt: 1.0 }, style: div_st })
+
+                                let shown: u64 = 0
+                                for ti in 0..det.turns.len() {
+                                    let t = det.turns[ti]
+                                    if t.frustration_score < 0.45 && det.turns.len() > 6 {
+                                        continue
+                                    }
+                                    shown += 1
+                                    if shown > 15 { break }
+                                    let box_st = if t.frustration_score >= 0.70 { card_danger_st } else { card_st }
+                                    v.col_ix(ti, ui.Box { gap: 6.0, style: box_st }) { mut v =>
+                                        v.row("th", ui.Box { align: .Center, justify: .SpaceBetween, gap: 8.0 }) { mut v =>
+                                            v.text("tn", "Turn #${t.turn_idx + 1}", title_st)
+                                            v.row("tr", ui.Box { w: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                                                v.text("te", "${t.tool_errors} err", mono_st)
+                                                if t.frustration_score >= 0.45 {
+                                                    ui.kit.badge(mut v, "tb", fmt_pct(t.frustration_score), severity_tone(t.severity), kt)
+                                                }
+                                            }
+                                        }
+                                        if !t.triggers.is_empty() {
+                                            v.text("t_tr", join_str_vec(t.triggers.view_of(), ", "), muted_st)
+                                        }
+                                        v.text("t_u", compact_preview(t.user_text, 180), body_st)
+                                    }
+                                }
+                                if shown == 0 {
+                                    v.text("d_clean", "No flagged turns in this session.", muted_st)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Compact Apple Medium Desktop Widget HUD (392 × 214).
+priv fn draw_widget(s: GuiState, mut v: ui.View<GuiMsg>) {
+    let p = palette_for(s.theme)
+    let kt = kit_theme(s.theme)
+
+    let outer_st = v.style(ui.Style { bg: .Some(p.bg), pad: ui.Insets.all(10.0) })
+    let card_st = v.style(ui.Style {
+        bg: .Some(p.surface),
+        border: .Some(p.border),
+        border_w: 1.0,
+        radius: 18.0,
+        squircle: true,
+        pad: ui.Insets.xy(14.0, 12.0),
+    })
+    let title_st = v.style(ui.Style { color: .Some(p.ink), font: ui.Font { size_pt: 13.0, face: ui.FACE_SEMIBOLD } })
+    let hero_st = v.style(ui.Style { color: .Some(p.danger), font: ui.Font { size_pt: 26.0, face: ui.FACE_BOLD, tabular_digits: true } })
+    let hero_ok_st = v.style(ui.Style { color: .Some(p.ok), font: ui.Font { size_pt: 26.0, face: ui.FACE_BOLD, tabular_digits: true } })
+    let sub_st = v.style(ui.Style { color: .Some(p.ink_2), font: ui.Font { size_pt: 11.0, face: ui.FACE_MONO, tabular_digits: true } })
+    let row_t = v.style(ui.Style { color: .Some(p.ink), font: ui.Font { size_pt: 11.5, face: ui.FACE_MEDIUM } })
+    let dot_ok = v.style(ui.Style { bg: .Some(p.ok), radius: 3.5 })
+    let dot_warn = v.style(ui.Style { bg: .Some(p.warn), radius: 3.5 })
+    let dot_err = v.style(ui.Style { bg: .Some(p.danger), radius: 3.5 })
+    let vsep = v.style(ui.Style { bg: .Some(p.border) })
+
+    v.key(ui.KeyIn.Char { ch: 'r' }, ui.Mods { cmd: true }, .Refresh)
+    v.key(ui.KeyIn.Char { ch: 't' }, ui.Mods { cmd: true }, .ToggleTheme)
+    v.key(ui.KeyIn.Char { ch: 'o' }, ui.Mods { cmd: true }, .OpenWebUi)
+    v.key(ui.KeyIn.Char { ch: 'q' }, ui.Mods { cmd: true }, .Quit)
+
+    v.col("wo", ui.Box { h: .Fill, style: outer_st }) { mut v =>
+        v.col("wc", ui.Box { h: .Fill, gap: 10.0, style: card_st }) { mut v =>
+            v.row("wh", ui.Box { align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.text("wt", "BloodTest", title_st)
+                v.row("whr", ui.Box { w: .Hug, align: .Center, gap: 4.0 }) { mut v =>
+                    ui.kit.button(mut v, "w_web", "Open", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, kt, .OpenWebUi)
+                    ui.kit.button(mut v, "w_th", match s.theme { .Light => "Dark", .Dark => "Light" }, ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, kt, .ToggleTheme)
+                    ui.kit.button(mut v, "w_rf", "Sync", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, kt, .Refresh)
+                }
+            }
+
+            v.row("wb", ui.Box { h: .Fill, gap: 12.0, align: .Center }) { mut v =>
+                v.col("wl", ui.Box { w: .Fixed { pt: 128.0 }, gap: 4.0 }) { mut v =>
+                    match s.insights {
+                        .None => {
+                            v.text("wl0", "Scanning…", sub_st)
+                        }
+                        .Some(ins) => {
+                            v.text("wl1", "FLAGGED", sub_st)
+                            v.text("wl2", "${ins.frustrated_sessions}/${ins.total_sessions}", if ins.frustrated_sessions > 0 { hero_st } else { hero_ok_st })
+                            v.text("wl3", "${ins.total_tool_errors} tool err", sub_st)
+                            v.text("wl4", fmt_cost(ins.total_cost_usd), sub_st)
+                        }
+                    }
+                }
+
+                v.rect("ws", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: vsep })
+
+                v.col("wr", ui.Box { w: .Fill, gap: 7.0 }) { mut v =>
+                    if s.sessions.is_empty() {
+                        v.text("we", "No sessions indexed", sub_st)
+                    } else {
+                        let n = std.num.min(s.sessions.len(), 4)
+                        for i in 0..n {
+                            let item = s.sessions[i]
+                            let ds = if item.severity == "critical" || item.severity == "high" { dot_err } else if item.severity == "medium" { dot_warn } else { dot_ok }
+                            v.row_ix(i, ui.Box { align: .Center, justify: .SpaceBetween, gap: 6.0 }) { mut v =>
+                                v.row("wrl", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+                                    v.rect("wrd", ui.Box { w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 }, style: ds })
+                                    v.text("wrn", compact_preview(item.title, 26), row_t)
+                                }
+                                v.text("wrp", if item.max_frustration >= 0.25 { fmt_pct(item.max_frustration) } else { "ok" }, sub_st)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn desktop_shell(s: GuiState, mut sh: ui.app.Shell<AppWin, GuiMsg>) {
+    sh.window_with(
+        .Main,
+        "BloodTest",
+        ui.app.WindowSpec {
+            kind: .Standard {
+                initial_size: ui.Size { w: 1220.0, h: 780.0 },
+                min: .Some(ui.Size { w: 920.0, h: 560.0 }),
+                toolbar: .Unified { sidebar_w: 232.0 },
+            },
+            theme: kit_theme(s.theme),
+        },
+    )
+    sh.on_close(.Quit)
+    sh.on_quit(.Quit)
+    if s.auto_refresh {
+        let secs = std.num.max(2u64, s.cfg.watch_poll_ms / 1000).to_i64()
+        sh.every("auto", std.time.seconds(secs), .AutoTick)
+    }
+}
+
+priv fn widget_shell(s: GuiState, mut sh: ui.app.Shell<AppWin, GuiMsg>) {
+    sh.window_with(
+        .Main,
+        "BloodTest Widget",
+        ui.app.WindowSpec {
+            kind: .Standard {
+                initial_size: ui.Size { w: 392.0, h: 214.0 },
+                min: .Some(ui.Size { w: 356.0, h: 192.0 }),
+                toolbar: .None,
+                close: .Close,
+            },
+            theme: kit_theme(s.theme),
+        },
+    )
+    sh.on_close(.Quit)
+    sh.on_quit(.Quit)
+    if s.auto_refresh {
+        sh.every("auto", std.time.seconds(s.cfg.widget.refresh_seconds.to_i64()), .AutoTick)
+    }
+}
+
+pub fn run_desktop_gui(move cfg: EffectiveConfig, is_widget: bool) -> u8 needs {
+    ui.WindowHost,
+    std.sys.Clock,
+    std.sys.Process,
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Stdio,
+} {
+    let data_dir = cfg.data_dir.clone()
+    let store = Store.open(data_dir) catch {
+        e => { std.sys.Stdio.eprintln("bloodtest gui store error: ${e.message}"); return 1 }
+    }
+    defer Store.close(move store)
+
+    let sessions = SessionStore.open(data_dir) catch {
+        e => { std.sys.Stdio.eprintln("bloodtest gui sessions error: ${e.message}"); return 1 }
+    }
+    defer SessionStore.close(move sessions)
+
+    let roots = resolve_existing_roots(cfg)
+    let state = new_gui_state(move cfg, move roots)
+    sync_gui_now(mut state, mut sessions)
+
+    let r = ui.app.Runner.open<AppWin, GuiMsg>()
+    defer r.close()
+
+    while r.next(
+        mut state,
+        { s, mut sh =>
+            if is_widget {
+                widget_shell(s, mut sh)
+            } else {
+                desktop_shell(s, mut sh)
+            }
+        },
+        { _win, s, mut v =>
+            if is_widget {
+                draw_widget(s, mut v)
+            } else {
+                draw_desktop(s, mut v)
+            }
+        },
+        { mut s, move m, mut c =>
+            gui_update(mut s, mut store, mut sessions, move m, mut c)
+        },
+    ) {}
+    0
+}

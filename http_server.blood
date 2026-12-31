@@ -1,0 +1,396 @@
+namespace bloodtest
+
+const ROUTE_UI: u32 = 100
+const ROUTE_HEALTH: u32 = 1
+const ROUTE_BRIEF: u32 = 2
+const ROUTE_SEARCH: u32 = 3
+const ROUTE_REX_CTX: u32 = 4
+const ROUTE_MEM_POST: u32 = 5
+const ROUTE_REX_POST: u32 = 6
+const ROUTE_MCP_POST: u32 = 7
+const ROUTE_SESS_LIST: u32 = 8
+const ROUTE_SESS_SEARCH: u32 = 9
+const ROUTE_SESS_DETAIL: u32 = 10
+const ROUTE_SESS_RAW: u32 = 11
+const ROUTE_SESS_INSIGHTS: u32 = 12
+const ROUTE_SESS_INDEX: u32 = 13
+const ROUTE_SESS_STATUS: u32 = 14
+
+@derive(std.Json)
+struct LiveStatusResp {
+    pub watching: bool
+    pub poll_ms: u64
+    pub revision: u64
+    pub last_scan_us: u64
+    pub last_changed_files: u64
+    pub last_changed_at: i64
+}
+
+@derive(std.Json)
+struct HttpErrorBody {
+    pub error: str
+}
+
+@derive(std.Json)
+struct RexIngestResp {
+    pub ingested: bool
+}
+
+@derive(std.Json)
+struct RawRecordResp {
+    pub session_id: str
+    pub byte_offset: u64
+    pub byte_len: u64
+    pub raw: str
+}
+
+linear struct ServerState {
+    pub cfg: EffectiveConfig
+    pub store: Store
+    pub sessions: SessionStore
+    pub mcp_session: mcp.Session
+    pub watch_roots: Vec<(str, str)>
+    pub watch_poll_ms: u64
+    pub last_tick_ns: u64
+    pub revision: u64
+    pub last_scan_us: u64
+    pub last_changed_files: u64
+    pub last_changed_at: i64
+}
+
+priv fn sync_widget_if_enabled(mut st: ServerState) needs { std.sys.Fs, std.sys.Clock } {
+    if !st.cfg.widget.auto_sync || st.cfg.widget.output_path.is_empty() { return }
+    let now_s = std.sys.Clock.wall().ns / 1_000_000_000
+    if (try build_widget_snapshot(mut st.sessions, now_s, st.cfg.frustration.active_window_secs)) is .Ok(snap) {
+        let _ = try write_widget_snapshot(st.cfg.widget.output_path, snap)
+    }
+}
+
+priv fn poll_live_sessions(mut st: ServerState) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    if st.watch_poll_ms == 0 || st.watch_roots.is_empty() {
+        return
+    }
+    let now_ns = std.sys.Clock.now()
+    let min_gap_ns = st.watch_poll_ms * 1_000_000
+    if st.last_tick_ns > 0 && now_ns >= st.last_tick_ns && (now_ns - st.last_tick_ns) < min_gap_ns {
+        return
+    }
+    st.last_tick_ns = now_ns
+    if (try st.sessions.index_roots(st.watch_roots.view_of(), false)) is .Ok(rep) {
+        st.last_scan_us = rep.total_us
+        if rep.files_indexed > 0 {
+            st.revision += 1
+            st.last_changed_files = rep.files_indexed
+            st.last_changed_at = std.sys.Clock.wall().ns / 1_000_000_000
+            sync_widget_if_enabled(mut st)
+            std.sys.Stdio.eprintln("[live] rev=${st.revision} updated=${rep.files_indexed} file(s) in ${rep.total_us} us")
+        }
+    }
+}
+
+priv fn close_server_state(move st: ServerState) needs { std.sys.Fs } {
+    let ServerState { store, sessions, .. } = move st
+    SessionStore.close(move sessions)
+    Store.close(move store)
+}
+
+priv fn query_param(query: str, key: str) -> str {
+    if query.is_empty() {
+        return ""
+    }
+    let pairs = query.split("&")
+    let prefix = "${key}="
+    for i in 0..pairs.len() {
+        let p = pairs[i]
+        if p.starts_with(prefix) {
+            let tail = p[prefix.len()..].clone()
+            let raw = tail.replace("+", " ")
+            return percent_decode_simple(raw)
+        }
+    }
+    ""
+}
+
+priv fn hex_val(b: u8) -> Option<u8> {
+    if b >= '0' && b <= '9' { return .Some(b - '0') }
+    if b >= 'a' && b <= 'f' { return .Some(b - 'a' + 10) }
+    if b >= 'A' && b <= 'F' { return .Some(b - 'A' + 10) }
+    .None
+}
+
+priv fn percent_decode_simple(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '%' && i + 2 < s.len() {
+            if hex_val(s.byte(i + 1)) is .Some(hi) {
+                if hex_val(s.byte(i + 2)) is .Some(lo) {
+                    out.push_byte((hi << 4) | lo)
+                    i += 3
+                    continue
+                }
+            }
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    out.to_str() catch { _ => s.clone() }
+}
+
+priv fn parse_f64_or(s: str, fallback: f64) -> f64 {
+    if s.is_empty() { return fallback }
+    std.num.parse_f64(s) catch { _ => fallback }
+}
+
+priv fn json_resp(status: u16, move body: str) -> http.Response {
+    http.Response.text(status, move body).with_content_type("application/json")
+}
+
+priv fn err_resp(status: u16, move msg: str) -> http.Response {
+    http.Response.json(status, HttpErrorBody { error: move msg })
+}
+
+priv fn dispatch_http(mut st: ServerState, req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    if http.unmatched_response(req) is .Some(resp) {
+        return resp
+    }
+    let qs = std.text.from_utf8_slice(req.query()) catch { _ => "" }
+    let body = std.text.from_utf8_slice(req.body_bytes()) catch { _ => "" }
+
+    match req.route_id() {
+        ROUTE_UI => {
+            http.Response.text(200, browser_html()).with_content_type("text/html; charset=utf-8")
+        }
+        ROUTE_HEALTH => {
+            let stats = st.store.stats()
+            let enc = std.json.encode(stats)
+            json_resp(200, move enc)
+        }
+        ROUTE_BRIEF => {
+            let scope = query_param(qs, "scope")
+            let q = query_param(qs, "q")
+            let session = query_param(qs, "session")
+            match try st.store.brief(scope, q, session, 5) {
+                .Ok(b) => { let enc = std.json.encode(b); json_resp(200, move enc) }
+                .Err(e) => err_resp(500, move e.message)
+            }
+        }
+        ROUTE_SEARCH => {
+            let q = query_param(qs, "q")
+            let scope = query_param(qs, "scope")
+            let kind = query_param(qs, "kind")
+            let lim_s = query_param(qs, "limit")
+            let lim = if lim_s.is_empty() { 10u64 } else { std.num.parse_u64(lim_s) catch { _ => 10u64 } }
+            match try st.store.unified_search(q, scope, kind, lim) {
+                .Ok(res) => { let enc = std.json.encode(res); json_resp(200, move enc) }
+                .Err(e) => err_resp(500, move e.message)
+            }
+        }
+        ROUTE_REX_CTX => {
+            let session = query_param(qs, "session")
+            let pwd = query_param(qs, "pwd")
+            match try st.store.rex_context(session, pwd, 20) {
+                .Ok(ctx) => { let enc = std.json.encode(ctx); json_resp(200, move enc) }
+                .Err(e) => err_resp(500, move e.message)
+            }
+        }
+        ROUTE_MEM_POST => {
+            let input = std.json.decode<MemoryInput>(body) catch {
+                e => { let m = "invalid json: ${std.text.show(e)}"; return err_resp(400, move m) }
+            }
+            match try st.store.put_memory(input) {
+                .Ok(m) => { let enc = std.json.encode(m); json_resp(201, move enc) }
+                .Err(e) => err_resp(500, move e.message)
+            }
+        }
+        ROUTE_REX_POST => {
+            match try st.store.ingest_rex_line(body) {
+                .Ok(ok) => { let enc = std.json.encode(RexIngestResp { ingested: ok }); json_resp(200, move enc) }
+                .Err(e) => err_resp(500, move e.message)
+            }
+        }
+        ROUTE_SESS_LIST => {
+            let project = query_param(qs, "project")
+            let model = query_param(qs, "model")
+            let min_f = parse_f64_or(query_param(qs, "min_frustration"), 0.0)
+            let mode = query_param(qs, "mode")
+            let sort = query_param(qs, "sort")
+            let lim_s = query_param(qs, "limit")
+            let lim = if lim_s.is_empty() { 100u64 } else { std.num.parse_u64(lim_s) catch { _ => 100u64 } }
+            match try st.sessions.list_sessions(project, model, min_f, mode, sort, lim) {
+                .Ok(rows) => { let enc = std.json.encode(rows); json_resp(200, move enc) }
+                .Err(e) => err_resp(500, move e.message)
+            }
+        }
+        ROUTE_SESS_SEARCH => {
+            let q = query_param(qs, "q")
+            let project = query_param(qs, "project")
+            let min_f = parse_f64_or(query_param(qs, "min_frustration"), 0.0)
+            let lim_s = query_param(qs, "limit")
+            let lim = if lim_s.is_empty() { 40u64 } else { std.num.parse_u64(lim_s) catch { _ => 40u64 } }
+            match try st.sessions.search_turns(q, project, min_f, lim) {
+                .Ok(hits) => { let enc = std.json.encode(hits); json_resp(200, move enc) }
+                .Err(e) => err_resp(500, move e.message)
+            }
+        }
+        ROUTE_SESS_DETAIL => {
+            let id = query_param(qs, "id")
+            if id.is_empty() { return err_resp(400, "missing id") }
+            match try st.sessions.get_session_detail(id) {
+                .Ok(.Some(det)) => { let enc = std.json.encode(det); json_resp(200, move enc) }
+                .Ok(.None) => err_resp(404, "session not found")
+                .Err(e) => err_resp(500, move e.message)
+            }
+        }
+        ROUTE_SESS_RAW => {
+            let id = query_param(qs, "id")
+            let off = std.num.parse_u64(query_param(qs, "offset")) catch { _ => 0u64 }
+            let len = std.num.parse_u64(query_param(qs, "len")) catch { _ => 0u64 }
+            if id.is_empty() || len == 0 { return err_resp(400, "missing id/offset/len") }
+            match try st.sessions.read_raw_record(id, off, len) {
+                .Ok(.Some(raw)) => {
+                    let enc = std.json.encode(RawRecordResp {
+                        session_id: move id,
+                        byte_offset: off,
+                        byte_len: len,
+                        raw: move raw,
+                    })
+                    json_resp(200, move enc)
+                }
+                .Ok(.None) => err_resp(404, "session not found")
+                .Err(e) => err_resp(500, move e.message)
+            }
+        }
+        ROUTE_SESS_INSIGHTS => {
+            let lim_s = query_param(qs, "limit")
+            let lim = if lim_s.is_empty() { 25u64 } else { std.num.parse_u64(lim_s) catch { _ => 25u64 } }
+            match try st.sessions.frustration_insights(lim) {
+                .Ok(ins) => { let enc = std.json.encode(ins); json_resp(200, move enc) }
+                .Err(e) => err_resp(500, move e.message)
+            }
+        }
+        ROUTE_SESS_INDEX => {
+            let force = query_param(qs, "force") == "1"
+            let roots = resolve_existing_roots(st.cfg)
+            match try st.sessions.index_roots(roots.view_of(), force) {
+                .Ok(rep) => {
+                    st.last_scan_us = rep.total_us
+                    if rep.files_indexed > 0 || force {
+                        st.revision += 1
+                        st.last_changed_files = rep.files_indexed
+                        st.last_changed_at = std.sys.Clock.wall().ns / 1_000_000_000
+                        sync_widget_if_enabled(mut st)
+                    }
+                    let enc = std.json.encode(rep)
+                    json_resp(200, move enc)
+                }
+                .Err(e) => err_resp(500, move e.message)
+            }
+        }
+        ROUTE_SESS_STATUS => {
+            let enc = std.json.encode(LiveStatusResp {
+                watching: st.watch_poll_ms > 0,
+                poll_ms: st.watch_poll_ms,
+                revision: st.revision,
+                last_scan_us: st.last_scan_us,
+                last_changed_files: st.last_changed_files,
+                last_changed_at: st.last_changed_at,
+            })
+            json_resp(200, move enc)
+        }
+        ROUTE_MCP_POST => {
+            let body_bytes = std.bytes.of_str(body)
+            if st.mcp_session.feed(body_bytes.view_of()) is .Some(ev) {
+                handle_mcp_event(mut st.store, mut st.sessions, mut st.mcp_session, move ev)
+            }
+            let outbound = st.mcp_session.take_outbound()
+            if outbound.is_empty() {
+                return http.Response.empty(202)
+            }
+            let last = outbound[outbound.len() - 1]
+            let reply_json = std.text.from_utf8_slice(last.bytes.view_of()) catch { _ => "{}" }
+            json_resp(200, move reply_json)
+        }
+        _ => err_resp(404, "not found")
+    }
+}
+
+layer BloodTestApp(state: view std.sync.Mutex<ServerState>): http.App needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", ROUTE_UI)?
+        b.add(.Get, "/health", ROUTE_HEALTH)?
+        b.add(.Get, "/api/brief", ROUTE_BRIEF)?
+        b.add(.Get, "/api/search", ROUTE_SEARCH)?
+        b.add(.Get, "/api/rex/context", ROUTE_REX_CTX)?
+        b.add(.Post, "/api/memories", ROUTE_MEM_POST)?
+        b.add(.Post, "/api/rex/event", ROUTE_REX_POST)?
+        b.add(.Get, "/api/sessions", ROUTE_SESS_LIST)?
+        b.add(.Get, "/api/sessions/search", ROUTE_SESS_SEARCH)?
+        b.add(.Get, "/api/sessions/detail", ROUTE_SESS_DETAIL)?
+        b.add(.Get, "/api/sessions/raw", ROUTE_SESS_RAW)?
+        b.add(.Get, "/api/sessions/insights", ROUTE_SESS_INSIGHTS)?
+        b.add(.Get, "/api/sessions/status", ROUTE_SESS_STATUS)?
+        b.add(.Post, "/api/sessions/index", ROUTE_SESS_INDEX)?
+        b.add(.Post, "/mcp", ROUTE_MCP_POST)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        state.with { mut st => dispatch_http(mut st, req) }
+    }
+}
+
+pub fn run_http_server(move cfg: EffectiveConfig, move store: Store, move sessions: SessionStore) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+    let session = new_mcp_session() catch {
+        e => {
+            SessionStore.close(move sessions)
+            Store.close(move store)
+            std.sys.Stdio.eprintln("bloodtest serve: mcp init failed: ${e.message}")
+            return 1
+        }
+    }
+    let port = cfg.port
+    let poll_ms = cfg.watch_poll_ms
+    let watch_roots = resolve_existing_roots(cfg)
+    let state_mutex = std.sync.Mutex.new(ServerState {
+        cfg: move cfg,
+        store: move store,
+        sessions: move sessions,
+        mcp_session: move session,
+        watch_roots: move watch_roots,
+        watch_poll_ms: poll_ms,
+        last_tick_ns: 0,
+        revision: 1,
+        last_scan_us: 0,
+        last_changed_files: 0,
+        last_changed_at: std.sys.Clock.wall().ns / 1_000_000_000,
+    })
+    std.sys.Stdio.eprintln("bloodtest listening on http://127.0.0.1:${port}/ (watch=${poll_ms}ms, MCP POST /mcp)")
+    let tick_opt: Option<u64> = if poll_ms > 0 { Option.Some(poll_ms) } else { Option.None }
+    let opts = http.ServeOptions {
+        addr: http.LOOPBACK,
+        max_conns: 64,
+        tick_ms: tick_opt,
+    }
+    let exit_code: u8 = provide { BloodTestApp(state_mutex) } {
+        try {
+            http.serve_with(port, opts, { _ =>
+                state_mutex.with { mut st => poll_live_sessions(mut st) }
+                http.TickAction.Continue
+            })?
+            0u8
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("bloodtest serve io error")
+                1u8
+            }
+            e => {
+                std.sys.Stdio.eprintln("bloodtest serve error: ${std.text.show(e)}")
+                1u8
+            }
+        }
+    }
+    let inner = std.sync.Mutex.into_inner(move state_mutex)
+    close_server_state(move inner)
+    exit_code
+}

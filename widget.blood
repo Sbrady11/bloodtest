@@ -1,0 +1,117 @@
+namespace bloodtest
+
+/// Sandbox-safe snapshot shared with macOS & iOS WidgetKit extensions (`widget.json`).
+@derive(Eq, Show, std.Json)
+pub struct WidgetSessionItem {
+    pub session_id: str
+    pub title: str
+    pub harness: str
+    pub severity: str
+    pub frustration_pct: u64
+    pub turns_count: i64
+    pub tool_errors: i64
+    pub cost_usd: f64
+    pub updated_at: str
+    pub is_active: bool
+}
+
+@derive(Eq, Show, std.Json)
+pub struct WidgetSnapshot {
+    pub version: u64 = 1
+    pub generated_unix_s: i64
+    pub total_sessions: i64
+    pub active_sessions: u64
+    pub frustrated_sessions: i64
+    pub high_frustration_sessions: i64
+    pub silent_thrash_sessions: i64
+    pub total_tool_calls: i64
+    pub total_tool_errors: i64
+    pub error_rate_pct: f64
+    pub total_cost_usd: f64
+    pub top_trigger: str
+    pub recent_sessions: Vec<WidgetSessionItem>
+}
+
+priv fn iso_to_epoch_approx(ts: str) -> i64 {
+    // Parse YYYY-MM-DDTHH:MM:SS prefix to rough epoch seconds for active-window detection.
+    if ts.len() < 19 { return 0 }
+    let yr = std.num.parse_i64(ts[0..4].clone()) catch { _ => return 0 }
+    let mo = std.num.parse_i64(ts[5..7].clone()) catch { _ => return 0 }
+    let dy = std.num.parse_i64(ts[8..10].clone()) catch { _ => return 0 }
+    let hr = std.num.parse_i64(ts[11..13].clone()) catch { _ => return 0 }
+    let mn = std.num.parse_i64(ts[14..16].clone()) catch { _ => return 0 }
+    let sc = std.num.parse_i64(ts[17..19].clone()) catch { _ => return 0 }
+    // Civil-from-days inverse (Howard Hinnant algorithm)
+    let y = if mo <= 2 { yr - 1 } else { yr }
+    let era = if y >= 0 { y / 400 } else { (y - 399) / 400 }
+    let yoe = y - era * 400
+    let mp = if mo > 2 { mo - 3 } else { mo + 9 }
+    let doy = (153 * mp + 2) / 5 + dy - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    let days = era * 146097 + doe - 719468
+    days * 86400 + hr * 3600 + mn * 60 + sc
+}
+
+pub fn build_widget_snapshot(
+    mut sessions: SessionStore,
+    now_unix_s: i64,
+    active_window_secs: u64,
+) -> WidgetSnapshot needs { std.sys.Fs } fails { MemError } {
+    let ins = sessions.frustration_insights(10)?
+    let recent = sessions.list_sessions("", "", 0.0, "", "recent", 8)?
+    let active_cnt: u64 = 0
+    let items: Vec<WidgetSessionItem> = []
+    for i in 0..recent.len() {
+        let s = recent[i]
+        let ep = iso_to_epoch_approx(s.updated_at)
+        let is_act = ep > 0 && now_unix_s >= ep && (now_unix_s - ep).to_u64() <= active_window_secs
+        if is_act { active_cnt += 1 }
+        if items.len() < 5 {
+            items.push(WidgetSessionItem {
+                session_id: s.session_id.clone(),
+                title: s.title.clone(),
+                harness: s.harness.clone(),
+                severity: s.severity.clone(),
+                frustration_pct: (s.max_frustration * 100.0).to_u64(),
+                turns_count: s.turns_count,
+                tool_errors: s.tool_errors,
+                cost_usd: s.total_cost_usd,
+                updated_at: s.updated_at.clone(),
+                is_active: is_act,
+            })
+        }
+    }
+    let err_pct = if ins.total_tool_calls > 0 {
+        (ins.total_tool_errors.to_f64() * 100.0) / ins.total_tool_calls.to_f64()
+    } else {
+        0.0
+    }
+    let top_tr = if !ins.top_triggers.is_empty() { ins.top_triggers[0].trigger.clone() } else { "".clone() }
+
+    WidgetSnapshot {
+        version: 1,
+        generated_unix_s: now_unix_s,
+        total_sessions: ins.total_sessions,
+        active_sessions: active_cnt,
+        frustrated_sessions: ins.frustrated_sessions,
+        high_frustration_sessions: ins.high_frustration_sessions,
+        silent_thrash_sessions: ins.silent_thrash_sessions,
+        total_tool_calls: ins.total_tool_calls,
+        total_tool_errors: ins.total_tool_errors,
+        error_rate_pct: err_pct,
+        total_cost_usd: ins.total_cost_usd,
+        top_trigger: move top_tr,
+        recent_sessions: move items,
+    }
+}
+
+pub fn write_widget_snapshot(path: str, snap: WidgetSnapshot) needs { std.sys.Fs } fails { MemError } {
+    if path.is_empty() { return }
+    let parent = std.path.parent(path) ?? "."
+    if parent != "." && !parent.is_empty() {
+        let _ = try std.sys.Fs.make_dir_all(parent)
+    }
+    let raw = std.json.encode(snap)
+    let pretty = std.json.format_pretty(raw) catch { _ => raw.clone() }
+    std.sys.write_text(path, "${pretty}\n") catch { e => fail io_err("write widget.json", e) }
+}

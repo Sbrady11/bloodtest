@@ -1,0 +1,548 @@
+namespace bloodtest
+
+priv fn out_line(s: str) needs { std.sys.Stdio } {
+    let buf = std.bytes.Bytes.with_capacity(s.len() + 1)
+    buf.push_str(s)
+    buf.push_byte('\n')
+    let _ = try std.sys.Stdio.write_out(buf.view_of())
+}
+
+priv fn flag_val(args: [str], name: str) -> Option<str> {
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == name && i + 1 < args.len() {
+            return .Some(args[i + 1].clone())
+        }
+        i += 1
+    }
+    .None
+}
+
+priv fn has_flag(args: [str], name: str) -> bool {
+    for i in 0..args.len() {
+        if args[i] == name {
+            return true
+        }
+    }
+    false
+}
+
+priv fn first_positional(args: [str], start: u64) -> str {
+    let i = start
+    while i < args.len() {
+        let a = args[i]
+        if a.starts_with("--") {
+            if a == "--json" || a == "--force" || a == "--frustrated" || a == "--gui" || a == "--widget" || a == "--widget-sync" || a == "--no-config" {
+                i += 1
+            } else {
+                i += 2
+            }
+            continue
+        }
+        return a.clone()
+    }
+    ""
+}
+
+priv fn split_csv(raw: str) -> Vec<str> {
+    if raw.trim().is_empty() {
+        return []
+    }
+    let parts = raw.split(",")
+    let out: Vec<str> = []
+    for i in 0..parts.len() {
+        let t = parts[i].trim()
+        if !t.is_empty() {
+            out.push(move t)
+        }
+    }
+    out
+}
+
+priv fn print_usage() needs { std.sys.Stdio } {
+    let txt = """
+bloodtest — unified local agent memory, methods, skills & Rex server (Blood + bsqlite)
+
+Usage:
+  bloodtest [--data DIR] <command> [options]
+
+Commands:
+  --gui [--config PATH]        Launch native macOS Metal desktop app (BloodTest.app)
+  --widget [--config PATH]     Launch compact draggable macOS desktop widget HUD (392x214)
+  --widget-sync                Write widget.json snapshot for macOS/iOS WidgetKit
+  serve [--port 7337]          Launch live Web UI + HTTP API + Streamable HTTP MCP on 127.0.0.1
+  sessions index [--dir D] [--force]   Index agent JSONL sessions + frustration classifier
+  sessions bench [--dir D]             Benchmark pure Blood std.json.Cursor parse speed (MB/s)
+  sessions list [--project P] [--min F] [--sort recent|frustration|cost|errors] [--json]
+  sessions search <query> [--project P] [--min F] [--limit N]
+  sessions frustrations [--limit N] [--json]
+  sessions show <session-id>
+  mcp                          Run MCP server over stdio (omp / Claude Code / Codex)
+  index [--skills-dir DIR]     Index SKILL.md files into runtime.db (FTS5 + SHA-256)
+  rebuild                      Drop state.db and replay memories.jsonl + methods.jsonl
+  brief [--scope K] [--query Q] [--session ID] [--json]
+  search <query> [--scope K] [--kind all|memory|method|skill] [--limit N] [--json]
+  put --title T --body B [--scope repo] [--scope-key K] [--kind fact] [--tags a,b] [--supersedes ID] [--ttl SECS] [--source S]
+  get <memory-id>
+  method put --slug S --summary SUM --steps MD [--scope-key K] [--preconditions P] [--verify CMD]
+  method get <slug>
+  method run --slug S [--exit 0] [--notes N] [--block B]
+  skill get <name>
+  rex ingest                   Stream `rex events --all --json` from stdin into runtime.db
+  rex context [--session ID] [--pwd PATH] [--json]
+  stats [--json]               Show database row counts and indexed skill bytes
+  bench [--skills-dir DIR]     Benchmark token savings, FTS5 latency, and ledger rebuild speed
+"""
+    out_line(txt)
+}
+
+priv fn read_stdin_lines_and_ingest(mut store: Store) -> u64 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } fails { MemError } {
+    let count: u64 = 0
+    let buf = std.bytes.Bytes.new()
+    let pending = std.bytes.Bytes.new()
+    loop {
+        buf.clear()
+        let n = std.sys.Stdio.read_in(mut buf) catch { _ => 0u64 }
+        if n == 0 {
+            if !pending.is_empty() {
+                if (try pending.to_str()) is .Ok(line) {
+                    if store.ingest_rex_line(line)? {
+                        count += 1
+                    }
+                }
+            }
+            break
+        }
+        let chunk = buf.view_of()
+        for i in 0..chunk.len() {
+            let b = chunk[i]
+            if b == '\n' {
+                if (try pending.to_str()) is .Ok(line) {
+                    if store.ingest_rex_line(line)? {
+                        count += 1
+                    }
+                }
+                pending.clear()
+            } else {
+                pending.push_byte(b)
+            }
+        }
+    }
+    count
+}
+
+priv fn resolve_skill_dirs(args: [str]) -> Vec<(str, str)> needs { std.sys.Env, std.sys.Fs } {
+    if flag_val(args, "--skills-dir") is .Some(custom) {
+        return [(move custom, "cli")]
+    }
+    default_skill_dirs()
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let wants_gui = has_flag(args.view_of(), "--gui")
+        let wants_widget = has_flag(args.view_of(), "--widget")
+        let wants_widget_sync = has_flag(args.view_of(), "--widget-sync")
+
+        if !wants_gui && !wants_widget && !wants_widget_sync && (args.is_empty() || has_flag(args.view_of(), "--help") || has_flag(args.view_of(), "-h")) {
+            print_usage()
+            return 0
+        }
+
+        let cli_port: Option<u16> = match flag_val(args.view_of(), "--port") {
+            .Some(ps) => .Some((std.num.parse_u64(ps) catch { _ => 7337u64 }).to_u16()),
+            .None => .None,
+        }
+        let cli_watch: Option<u64> = match flag_val(args.view_of(), "--watch-ms") {
+            .Some(ws) => .Some(std.num.parse_u64(ws) catch { _ => 1500u64 }),
+            .None => .None,
+        }
+        let cfg = load_effective_config(
+            flag_val(args.view_of(), "--config"),
+            has_flag(args.view_of(), "--no-config"),
+            flag_val(args.view_of(), "--data"),
+            cli_port,
+            cli_watch,
+        )
+        let data_dir = cfg.data_dir.clone()
+
+        if wants_gui || wants_widget {
+            return provide { ui.WindowHost, std.tasks.PoolTasks } {
+                run_desktop_gui(move cfg, wants_widget)
+            }
+        }
+
+        if wants_widget_sync {
+            let sessions = SessionStore.open(data_dir) catch {
+                e => { std.sys.Stdio.eprintln("error opening sessions store: ${e.message}"); return 1 }
+            }
+            defer SessionStore.close(move sessions)
+            let roots = resolve_existing_roots(cfg)
+            let _ = try sessions.index_roots(roots.view_of(), false)
+            let now_s = std.sys.Clock.wall().ns / 1_000_000_000
+            let snap = build_widget_snapshot(mut sessions, now_s, cfg.frustration.active_window_secs) catch {
+                e => { std.sys.Stdio.eprintln("widget sync error: ${e.message}"); return 1 }
+            }
+            write_widget_snapshot(cfg.widget.output_path, snap) catch {
+                e => { std.sys.Stdio.eprintln("widget write error: ${e.message}"); return 1 }
+            }
+            out_line("Wrote widget snapshot to ${cfg.widget.output_path}")
+            return 0
+        }
+
+        let cmd = first_positional(args.view_of(), 0)
+        if cmd.is_empty() || cmd == "help" {
+            print_usage()
+            return 0
+        }
+
+        if cmd == "rebuild" {
+            match try Store.rebuild(data_dir) {
+                .Ok(rep) => { out_line(std.json.encode(rep)); return 0 }
+                .Err(e) => { std.sys.Stdio.eprintln("error: ${e.message}"); return 1 }
+            }
+        }
+
+        if cmd == "bench" {
+            let dirs: Vec<(str, str)> = if flag_val(args.view_of(), "--skills-dir") is .Some(d) { [(move d, "custom")] } else { resolve_existing_skill_dirs(cfg) }
+            match try run_local_bench(dirs.view_of()) {
+                .Ok(rep) => {
+                    if has_flag(args.view_of(), "--json") {
+                        out_line(std.json.encode(rep))
+                    } else {
+                        out_line("=== bloodtest local benchmark ===")
+                        out_line("Skills indexed:        ${rep.skills_indexed}")
+                        out_line("Memories seeded:       ${rep.memories_seeded}")
+                        out_line("Naive prompt load:     ${rep.naive_prompt_bytes} bytes (~${rep.naive_est_tokens} tokens)")
+                        out_line("Progressive brief:     ${rep.brief_bytes} bytes (~${rep.brief_est_tokens} tokens)")
+                        out_line("Context saved:         ${rep.context_reduction_pct}%")
+                        out_line("Cold disk skill scan:  ${rep.cold_disk_scan_us} us")
+                        out_line("FTS5 unified search:   avg ${rep.fts5_search_avg_us} us, p95 ${rep.fts5_search_p95_us} us (${rep.fts5_speedup_x}x faster)")
+                        out_line("JSONL ledger rebuild:  ${rep.ledger_rebuild_us} us")
+                    }
+                    return 0
+                }
+                .Err(e) => { std.sys.Stdio.eprintln("bench error: ${e.message}"); return 1 }
+            }
+        }
+
+        if cmd == "sessions" {
+            let sub = find_arg_after(args.view_of(), "sessions")
+            if sub == "bench" {
+                let roots: Vec<(str, str)> = if flag_val(args.view_of(), "--dir") is .Some(d) { [(move d, "omp")] } else { resolve_existing_roots(cfg) }
+                let rep = benchmark_session_parse(roots.view_of())
+                if has_flag(args.view_of(), "--json") {
+                    out_line(std.json.encode(rep))
+                } else {
+                    let mb = rep.total_bytes.to_f64() / (1024.0 * 1024.0)
+                    out_line("=== bloodtest std.json.Cursor session parse benchmark ===")
+                    out_line("Files parsed:        ${rep.files_scanned}")
+                    out_line("Total JSONL:         ${mb} MB (${rep.total_bytes} bytes)")
+                    out_line("Turns / Events:      ${rep.total_turns} turns, ${rep.total_events} trace events")
+                    out_line("Frustrations found:  ${rep.frustrated_sessions} sessions, ${rep.frustrated_turns} turns")
+                    out_line("Pure parse+classify: ${rep.parse_us} us (${rep.parse_mb_per_sec} MB/s)")
+                    out_line("End-to-end incl I/O: ${rep.total_us} us")
+                }
+                return 0
+            }
+        }
+
+        let store = Store.open(data_dir) catch {
+            e => { std.sys.Stdio.eprintln("error opening store: ${e.message}"); return 1 }
+        }
+        let sessions = SessionStore.open(data_dir) catch {
+            e => {
+                Store.close(move store)
+                std.sys.Stdio.eprintln("error opening sessions store: ${e.message}"); return 1
+            }
+        }
+
+        if cmd == "serve" {
+            return run_http_server(move cfg, move store, move sessions)
+        }
+
+        let code: u8 = run_cmd(mut store, mut sessions, cmd, args.view_of())
+        SessionStore.close(move sessions)
+        Store.close(move store)
+        code
+    }
+}
+
+priv fn resolve_session_roots(args: [str]) -> Vec<(str, str)> needs { std.sys.Env, std.sys.Fs } {
+    if flag_val(args, "--dir") is .Some(d) {
+        return [(move d, "omp")]
+    }
+    default_session_roots()
+}
+
+priv fn run_cmd(mut store: Store, mut sessions: SessionStore, cmd: str, args: [str]) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    let as_json = has_flag(args, "--json")
+
+    if cmd == "mcp" {
+        return run_mcp_stdio(mut store, mut sessions)
+    }
+
+    if cmd == "sessions" {
+        let sub = find_arg_after(args, "sessions")
+        if sub == "index" || sub.is_empty() {
+            let roots = resolve_session_roots(args)
+            let force = has_flag(args, "--force")
+            match try sessions.index_roots(roots.view_of(), force) {
+                .Ok(rep) => { out_line(std.json.encode(rep)); return 0 }
+                .Err(e) => { std.sys.Stdio.eprintln("error: ${e.message}"); return 1 }
+            }
+        }
+        if sub == "list" {
+            let proj = flag_val(args, "--project") ?? ""
+            let model = flag_val(args, "--model") ?? ""
+            let min_s = flag_val(args, "--min") ?? (if has_flag(args, "--frustrated") { "0.45" } else { "0.0" })
+            let min_f = std.num.parse_f64(min_s) catch { _ => 0.0 }
+            let sort = flag_val(args, "--sort") ?? "recent"
+            let mode = flag_val(args, "--mode") ?? ""
+            let lim = std.num.parse_u64(flag_val(args, "--limit") ?? "30") catch { _ => 30u64 }
+            match try sessions.list_sessions(proj, model, min_f, mode, sort, lim) {
+                .Ok(rows) => {
+                    if as_json {
+                        out_line(std.json.encode(rows))
+                    } else {
+                        for i in 0..rows.len() {
+                            let s = rows[i]
+                            out_line("[${s.severity} ${s.max_frustration}] ${s.project} | ${s.title} (${s.turns_count}t, ${s.tool_errors} err, USD ${s.total_cost_usd}) id=${s.session_id}")
+                        }
+                    }
+                    return 0
+                }
+                .Err(e) => { std.sys.Stdio.eprintln("error: ${e.message}"); return 1 }
+            }
+        }
+        if sub == "search" {
+            let q = find_arg_after(args, "search")
+            let proj = flag_val(args, "--project") ?? ""
+            let min_f = std.num.parse_f64(flag_val(args, "--min") ?? "0.0") catch { _ => 0.0 }
+            let lim = std.num.parse_u64(flag_val(args, "--limit") ?? "20") catch { _ => 20u64 }
+            match try sessions.search_turns(q, proj, min_f, lim) {
+                .Ok(hits) => { out_line(std.json.encode(hits)); return 0 }
+                .Err(e) => { std.sys.Stdio.eprintln("error: ${e.message}"); return 1 }
+            }
+        }
+        if sub == "frustrations" {
+            let lim = std.num.parse_u64(flag_val(args, "--limit") ?? "15") catch { _ => 15u64 }
+            match try sessions.frustration_insights(lim) {
+                .Ok(ins) => {
+                    if as_json {
+                        out_line(std.json.encode(ins))
+                    } else {
+                        out_line("=== Frustration Radar (${ins.total_sessions} sessions, ${ins.frustrated_sessions} frustrated, ${ins.high_frustration_sessions} high/crit, ${ins.silent_thrash_sessions} silent thrash) ===")
+                        out_line("Top triggers:")
+                        for i in 0..ins.top_triggers.len() {
+                            out_line("  - ${ins.top_triggers[i].trigger}: ${ins.top_triggers[i].count}")
+                        }
+                        out_line("Hottest turns:")
+                        for i in 0..ins.hottest_turns.len() {
+                            let h = ins.hottest_turns[i]
+                            out_line("  [${h.severity} ${h.frustration_score}] ${h.project} #${h.turn_idx} (${join_str_vec(h.triggers.view_of(), ", ")}): ${h.user_snippet}")
+                        }
+                    }
+                    return 0
+                }
+                .Err(e) => { std.sys.Stdio.eprintln("error: ${e.message}"); return 1 }
+            }
+        }
+        if sub == "show" {
+            let id = find_arg_after(args, "show")
+            match try sessions.get_session_detail(id) {
+                .Ok(.Some(det)) => { out_line(std.json.encode(det)); return 0 }
+                .Ok(.None) => { std.sys.Stdio.eprintln("session not found: ${id}"); return 1 }
+                .Err(e) => { std.sys.Stdio.eprintln("error: ${e.message}"); return 1 }
+            }
+        }
+        std.sys.Stdio.eprintln("unknown sessions subcommand: ${sub}")
+        return 2
+    }
+
+    if cmd == "index" {
+        let dirs = resolve_skill_dirs(args)
+        match try store.index_skills(dirs.view_of()) {
+            .Ok(rep) => { out_line(std.json.encode(rep)); return 0 }
+            .Err(e) => { std.sys.Stdio.eprintln("error: ${e.message}"); return 1 }
+        }
+    }
+
+    if cmd == "stats" {
+        let st = store.stats()
+        out_line(std.json.encode(st))
+        return 0
+    }
+
+    if cmd == "brief" {
+        let scope = flag_val(args, "--scope") ?? ""
+        let query = flag_val(args, "--query") ?? ""
+        let session = flag_val(args, "--session") ?? ""
+        match try store.brief(scope, query, session, 5) {
+            .Ok(b) => {
+                if as_json { out_line(std.json.encode(b)) } else { out_line(b.markdown) }
+                return 0
+            }
+            .Err(e) => { std.sys.Stdio.eprintln("error: ${e.message}"); return 1 }
+        }
+    }
+
+    if cmd == "search" {
+        let q = find_arg_after(args, "search")
+        let scope = flag_val(args, "--scope") ?? ""
+        let kind = flag_val(args, "--kind") ?? "all"
+        let lim_s = flag_val(args, "--limit") ?? "10"
+        let lim = std.num.parse_u64(lim_s) catch { _ => 10u64 }
+        match try store.unified_search(q, scope, kind, lim) {
+            .Ok(res) => { out_line(std.json.encode(res)); return 0 }
+            .Err(e) => { std.sys.Stdio.eprintln("error: ${e.message}"); return 1 }
+        }
+    }
+
+    if cmd == "put" {
+        let .Some(title) = flag_val(args, "--title") else {
+            std.sys.Stdio.eprintln("error: --title is required")
+            return 2
+        }
+        let .Some(body) = flag_val(args, "--body") else {
+            std.sys.Stdio.eprintln("error: --body is required")
+            return 2
+        }
+        let ttl_s = flag_val(args, "--ttl") ?? "0"
+        let ttl = std.num.parse_i64(ttl_s) catch { _ => 0i64 }
+        let input = MemoryInput {
+            scope: flag_val(args, "--scope") ?? "repo",
+            scope_key: flag_val(args, "--scope-key") ?? "",
+            kind: flag_val(args, "--kind") ?? "fact",
+            title: move title,
+            body: move body,
+            tags: split_csv(flag_val(args, "--tags") ?? ""),
+            confidence: 0.9,
+            supersedes_id: flag_val(args, "--supersedes"),
+            ttl_secs: ttl,
+            source: flag_val(args, "--source") ?? "cli",
+        }
+        match try store.put_memory(input) {
+            .Ok(m) => { out_line(std.json.encode(m)); return 0 }
+            .Err(e) => { std.sys.Stdio.eprintln("error: ${e.message}"); return 1 }
+        }
+    }
+
+    if cmd == "get" {
+        let id = find_arg_after(args, "get")
+        match try store.get_memory(id) {
+            .Ok(.Some(m)) => { out_line(std.json.encode(m)); return 0 }
+            .Ok(.None) => { std.sys.Stdio.eprintln("not found: ${id}"); return 1 }
+            .Err(e) => { std.sys.Stdio.eprintln("error: ${e.message}"); return 1 }
+        }
+    }
+
+    if cmd == "method" {
+        let sub = find_arg_after(args, "method")
+        if sub == "put" {
+            let .Some(slug) = flag_val(args, "--slug") else { std.sys.Stdio.eprintln("error: --slug required"); return 2 }
+            let .Some(summary) = flag_val(args, "--summary") else { std.sys.Stdio.eprintln("error: --summary required"); return 2 }
+            let .Some(steps) = flag_val(args, "--steps") else { std.sys.Stdio.eprintln("error: --steps required"); return 2 }
+            let input = MethodInput {
+                slug: move slug,
+                scope_key: flag_val(args, "--scope-key") ?? "",
+                summary: move summary,
+                preconditions: flag_val(args, "--preconditions") ?? "",
+                steps_md: move steps,
+                verify_cmd: flag_val(args, "--verify") ?? "",
+            }
+            match try store.put_method(input) {
+                .Ok(m) => { out_line(std.json.encode(m)); return 0 }
+                .Err(e) => { std.sys.Stdio.eprintln("error: ${e.message}"); return 1 }
+            }
+        }
+        if sub == "get" {
+            let slug = find_arg_after(args, "get")
+            match try store.get_method(slug) {
+                .Ok(.Some(m)) => { out_line(std.json.encode(m)); return 0 }
+                .Ok(.None) => { std.sys.Stdio.eprintln("not found: ${slug}"); return 1 }
+                .Err(e) => { std.sys.Stdio.eprintln("error: ${e.message}"); return 1 }
+            }
+        }
+        if sub == "run" {
+            let .Some(slug) = flag_val(args, "--slug") else { std.sys.Stdio.eprintln("error: --slug required"); return 2 }
+            let exit_s = flag_val(args, "--exit") ?? "0"
+            let exit_code = std.num.parse_i64(exit_s) catch { _ => 0i64 }
+            let notes = flag_val(args, "--notes") ?? ""
+            let block = flag_val(args, "--block") ?? (std.sys.Env.var("REX_BLOCK") ?? "")
+            match try store.record_method_run(slug, exit_code, notes, block) {
+                .Ok(r) => { out_line(std.json.encode(r)); return 0 }
+                .Err(e) => { std.sys.Stdio.eprintln("error: ${e.message}"); return 1 }
+            }
+        }
+        std.sys.Stdio.eprintln("unknown method subcommand: ${sub}")
+        return 2
+    }
+
+    if cmd == "skill" {
+        let sub = find_arg_after(args, "skill")
+        if sub == "get" {
+            let name = find_arg_after(args, "get")
+            match try store.get_skill(name) {
+                .Ok(.Some(sk)) => {
+                    if as_json { out_line(std.json.encode(sk)) } else { out_line(sk.body) }
+                    return 0
+                }
+                .Ok(.None) => { std.sys.Stdio.eprintln("skill not found: ${name}"); return 1 }
+                .Err(e) => { std.sys.Stdio.eprintln("error: ${e.message}"); return 1 }
+            }
+        }
+        std.sys.Stdio.eprintln("unknown skill subcommand: ${sub}")
+        return 2
+    }
+
+    if cmd == "rex" {
+        let sub = find_arg_after(args, "rex")
+        if sub == "ingest" {
+            match try read_stdin_lines_and_ingest(mut store) {
+                .Ok(n) => { out_line("ingested ${n} rex events"); return 0 }
+                .Err(e) => { std.sys.Stdio.eprintln("error: ${e.message}"); return 1 }
+            }
+        }
+        if sub == "context" {
+            let session = flag_val(args, "--session") ?? ""
+            let pwd = flag_val(args, "--pwd") ?? ""
+            match try store.rex_context(session, pwd, 20) {
+                .Ok(ctx) => { out_line(std.json.encode(ctx)); return 0 }
+                .Err(e) => { std.sys.Stdio.eprintln("error: ${e.message}"); return 1 }
+            }
+        }
+        std.sys.Stdio.eprintln("unknown rex subcommand: ${sub}")
+        return 2
+    }
+
+    std.sys.Stdio.eprintln("unknown command: ${cmd}")
+    print_usage()
+    2
+}
+
+priv fn find_arg_after(args: [str], verb: str) -> str {
+    let i: u64 = 0
+    let seen = false
+    while i < args.len() {
+        let a = args[i]
+        if !seen {
+            if a == verb {
+                seen = true
+            }
+            i += 1
+            continue
+        }
+        if a.starts_with("--") {
+            if a == "--json" || a == "--force" || a == "--frustrated" || a == "--gui" || a == "--widget" || a == "--widget-sync" || a == "--no-config" {
+                i += 1
+            } else {
+                i += 2
+            }
+            continue
+        }
+        return a.clone()
+    }
+    ""
+}

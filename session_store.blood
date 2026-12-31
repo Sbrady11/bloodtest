@@ -1,0 +1,874 @@
+namespace bloodtest
+
+pub linear struct SessionStore {
+    priv db: bsqlite.Database
+    priv data_dir: str
+}
+
+priv fn s_bsql_err(ctx: str, e: bsqlite.Error) -> MemError {
+    mem_err("${ctx}: ${std.text.show(e)}")
+}
+
+priv fn s_cell_str(row: bsqlite.OutRow, idx: u64) -> str {
+    if idx >= row.vals.len() { return "" }
+    match row.vals[idx] {
+        .Text(bs) => std.text.from_utf8_slice(bs.view_of()) catch { _ => "" }
+        .Int(n) => "${n}"
+        .Real(f) => "${f}"
+        _ => ""
+    }
+}
+
+priv fn s_cell_i64(row: bsqlite.OutRow, idx: u64) -> i64 {
+    if idx >= row.vals.len() { return 0 }
+    match row.vals[idx] {
+        .Int(n) => n
+        .Real(f) => f.to_i64()
+        _ => 0
+    }
+}
+
+priv fn s_cell_f64(row: bsqlite.OutRow, idx: u64) -> f64 {
+    if idx >= row.vals.len() { return 0.0 }
+    match row.vals[idx] {
+        .Real(f) => f
+        .Int(n) => n.to_f64()
+        _ => 0.0
+    }
+}
+
+priv fn init_sessions_schema(mut db: bsqlite.Database) needs { std.sys.Fs, std.sys.Clock } fails { MemError } {
+    db.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    db.set_busy_timeout(std.time.millis(5000))
+    let _ = db.exec("PRAGMA foreign_keys = ON;") catch { e => fail s_bsql_err("sessions fk", e) }
+    let _ = db.exec("PRAGMA journal_mode = WAL;") catch { e => fail s_bsql_err("sessions wal", e) }
+    let _ = db.exec("PRAGMA synchronous = NORMAL;") catch { e => fail s_bsql_err("sessions sync", e) }
+
+    let ddl = """
+CREATE TABLE IF NOT EXISTS sessions (
+    session_id TEXT PRIMARY KEY,
+    harness TEXT NOT NULL,
+    path TEXT UNIQUE NOT NULL,
+    project TEXT NOT NULL,
+    cwd TEXT NOT NULL,
+    title TEXT NOT NULL,
+    model TEXT NOT NULL,
+    is_subagent INTEGER NOT NULL DEFAULT 0,
+    started_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    file_size INTEGER NOT NULL,
+    file_mtime_ns INTEGER NOT NULL,
+    turns_count INTEGER NOT NULL,
+    events_count INTEGER NOT NULL,
+    tool_calls INTEGER NOT NULL,
+    tool_errors INTEGER NOT NULL,
+    api_errors INTEGER NOT NULL,
+    rule_violations INTEGER NOT NULL,
+    total_tokens INTEGER NOT NULL,
+    total_cost_usd REAL NOT NULL,
+    max_frustration REAL NOT NULL,
+    avg_frustration REAL NOT NULL,
+    max_user_frustration REAL NOT NULL,
+    max_trace_friction REAL NOT NULL,
+    frustrated_turns INTEGER NOT NULL,
+    severity TEXT NOT NULL,
+    top_triggers_json TEXT NOT NULL,
+    first_user_msg TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS session_turns (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    turn_idx INTEGER NOT NULL,
+    timestamp TEXT NOT NULL,
+    user_text TEXT NOT NULL,
+    assistant_text TEXT NOT NULL,
+    thinking_preview TEXT NOT NULL,
+    model TEXT NOT NULL,
+    tool_calls INTEGER NOT NULL,
+    tool_errors INTEGER NOT NULL,
+    api_errors INTEGER NOT NULL,
+    rule_violations INTEGER NOT NULL,
+    duration_ms INTEGER NOT NULL,
+    tokens_in INTEGER NOT NULL,
+    tokens_out INTEGER NOT NULL,
+    cost_usd REAL NOT NULL,
+    user_frustration REAL NOT NULL,
+    trace_friction REAL NOT NULL,
+    frustration_score REAL NOT NULL,
+    severity TEXT NOT NULL,
+    triggers_json TEXT NOT NULL,
+    user_byte_offset INTEGER NOT NULL,
+    user_byte_len INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_turns_session ON session_turns(session_id, turn_idx);
+CREATE INDEX IF NOT EXISTS idx_turns_frust ON session_turns(frustration_score DESC);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS session_turns_fts USING fts5(
+    title, project, user_text, assistant_text, triggers,
+    tokenize='porter unicode61'
+);
+
+CREATE TABLE IF NOT EXISTS session_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    turn_idx INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    role TEXT NOT NULL,
+    tool_name TEXT NOT NULL,
+    intent TEXT NOT NULL,
+    is_error INTEGER NOT NULL,
+    preview TEXT NOT NULL,
+    timestamp TEXT NOT NULL,
+    duration_ms INTEGER NOT NULL,
+    byte_offset INTEGER NOT NULL,
+    byte_len INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_events_session ON session_events(session_id, seq);
+CREATE INDEX IF NOT EXISTS idx_events_tool ON session_events(kind, tool_name, is_error);
+"""
+    let _ = db.exec(ddl) catch { e => fail s_bsql_err("sessions ddl", e) }
+}
+
+pub fn SessionStore.open(data_dir: str) -> SessionStore needs { std.sys.Fs, std.sys.Clock } fails { MemError } {
+    std.sys.Fs.make_dir_all(data_dir) catch { e => fail io_err("mkdir sessions data_dir", e) }
+    let db_path = std.path.join(data_dir, "sessions.db")
+    let db = bsqlite.Database.open_rw(db_path) catch { e => fail s_bsql_err("open sessions.db", e) }
+    init_sessions_schema(mut db) catch {
+        e => {
+            bsqlite.Database.close(move db)
+            fail e
+        }
+    }
+    SessionStore {
+        db: move db,
+        data_dir: data_dir.clone(),
+    }
+}
+
+pub fn SessionStore.close(move s: SessionStore) needs { std.sys.Fs } {
+    let SessionStore { db, .. } = move s
+    bsqlite.Database.close(move db)
+}
+
+priv fn delete_session_rows(mut db: bsqlite.Database, session_id: str) needs { std.sys.Fs } fails { MemError } {
+    let seqs = db.query_params(
+        "SELECT seq FROM session_turns WHERE session_id = ?",
+        [bsqlite.OwnedVal.text(session_id)],
+    ) catch { e => fail s_bsql_err("select old turns", e) }
+    for i in 0..seqs.rows.len() {
+        let seq = s_cell_i64(seqs.rows[i], 0)
+        let _ = try db.exec_params("DELETE FROM session_turns_fts WHERE rowid = ?", [bsqlite.OwnedVal.Int(seq)])
+    }
+    let _ = db.exec_params("DELETE FROM session_turns WHERE session_id = ?", [bsqlite.OwnedVal.text(session_id)]) catch { e => fail s_bsql_err("del turns", e) }
+    let _ = db.exec_params("DELETE FROM session_events WHERE session_id = ?", [bsqlite.OwnedVal.text(session_id)]) catch { e => fail s_bsql_err("del events", e) }
+    let _ = db.exec_params("DELETE FROM sessions WHERE session_id = ?", [bsqlite.OwnedVal.text(session_id)]) catch { e => fail s_bsql_err("del session", e) }
+}
+
+priv fn insert_parsed_session(mut db: bsqlite.Database, parsed: ParsedSession) needs { std.sys.Fs } fails { MemError } {
+    let sum = parsed.summary
+    delete_session_rows(mut db, sum.session_id)?
+
+    let _ = db.exec_params(
+        "INSERT INTO sessions (session_id, harness, path, project, cwd, title, model, is_subagent, started_at, updated_at, file_size, file_mtime_ns, turns_count, events_count, tool_calls, tool_errors, api_errors, rule_violations, total_tokens, total_cost_usd, max_frustration, avg_frustration, max_user_frustration, max_trace_friction, frustrated_turns, severity, top_triggers_json, first_user_msg) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            bsqlite.OwnedVal.text(sum.session_id),
+            bsqlite.OwnedVal.text(sum.harness),
+            bsqlite.OwnedVal.text(sum.path),
+            bsqlite.OwnedVal.text(sum.project),
+            bsqlite.OwnedVal.text(sum.cwd),
+            bsqlite.OwnedVal.text(sum.title),
+            bsqlite.OwnedVal.text(sum.model),
+            bsqlite.OwnedVal.Int(if sum.is_subagent { 1 } else { 0 }),
+            bsqlite.OwnedVal.text(sum.started_at),
+            bsqlite.OwnedVal.text(sum.updated_at),
+            bsqlite.OwnedVal.Int(sum.file_size),
+            bsqlite.OwnedVal.Int(parsed.file_mtime_ns),
+            bsqlite.OwnedVal.Int(sum.turns_count),
+            bsqlite.OwnedVal.Int(sum.events_count),
+            bsqlite.OwnedVal.Int(sum.tool_calls),
+            bsqlite.OwnedVal.Int(sum.tool_errors),
+            bsqlite.OwnedVal.Int(sum.api_errors),
+            bsqlite.OwnedVal.Int(sum.rule_violations),
+            bsqlite.OwnedVal.Int(sum.total_tokens),
+            bsqlite.OwnedVal.Real(sum.total_cost_usd),
+            bsqlite.OwnedVal.Real(sum.max_frustration),
+            bsqlite.OwnedVal.Real(sum.avg_frustration),
+            bsqlite.OwnedVal.Real(sum.max_user_frustration),
+            bsqlite.OwnedVal.Real(sum.max_trace_friction),
+            bsqlite.OwnedVal.Int(sum.frustrated_turns),
+            bsqlite.OwnedVal.text(sum.severity),
+            bsqlite.OwnedVal.text(std.json.encode(sum.top_triggers)),
+            bsqlite.OwnedVal.text(sum.first_user_msg),
+        ],
+    ) catch { e => fail s_bsql_err("insert session", e) }
+
+    for i in 0..parsed.turns.len() {
+        let t = parsed.turns[i]
+        let trigs_json = std.json.encode(t.triggers)
+        let trigs_flat = join_str_vec(t.triggers.view_of(), " ")
+        let _ = db.exec_params(
+            "INSERT INTO session_turns (session_id, turn_idx, timestamp, user_text, assistant_text, thinking_preview, model, tool_calls, tool_errors, api_errors, rule_violations, duration_ms, tokens_in, tokens_out, cost_usd, user_frustration, trace_friction, frustration_score, severity, triggers_json, user_byte_offset, user_byte_len) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                bsqlite.OwnedVal.text(t.session_id),
+                bsqlite.OwnedVal.Int(t.turn_idx),
+                bsqlite.OwnedVal.text(t.timestamp),
+                bsqlite.OwnedVal.text(t.user_text),
+                bsqlite.OwnedVal.text(t.assistant_text),
+                bsqlite.OwnedVal.text(t.thinking_preview),
+                bsqlite.OwnedVal.text(t.model),
+                bsqlite.OwnedVal.Int(t.tool_calls),
+                bsqlite.OwnedVal.Int(t.tool_errors),
+                bsqlite.OwnedVal.Int(t.api_errors),
+                bsqlite.OwnedVal.Int(t.rule_violations),
+                bsqlite.OwnedVal.Int(t.duration_ms),
+                bsqlite.OwnedVal.Int(t.tokens_in),
+                bsqlite.OwnedVal.Int(t.tokens_out),
+                bsqlite.OwnedVal.Real(t.cost_usd),
+                bsqlite.OwnedVal.Real(t.user_frustration),
+                bsqlite.OwnedVal.Real(t.trace_friction),
+                bsqlite.OwnedVal.Real(t.frustration_score),
+                bsqlite.OwnedVal.text(t.severity),
+                bsqlite.OwnedVal.text(trigs_json),
+                bsqlite.OwnedVal.Int(t.user_byte_offset),
+                bsqlite.OwnedVal.Int(t.user_byte_len),
+            ],
+        ) catch { e => fail s_bsql_err("insert turn", e) }
+        let rowid = db.last_insert_rowid()
+        let _ = db.exec_params(
+            "INSERT INTO session_turns_fts (rowid, title, project, user_text, assistant_text, triggers) VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                bsqlite.OwnedVal.Int(rowid),
+                bsqlite.OwnedVal.text(sum.title),
+                bsqlite.OwnedVal.text(sum.project),
+                bsqlite.OwnedVal.text(t.user_text),
+                bsqlite.OwnedVal.text(t.assistant_text),
+                bsqlite.OwnedVal.text(trigs_flat),
+            ],
+        ) catch { e => fail s_bsql_err("insert turn fts", e) }
+    }
+
+    for j in 0..parsed.events.len() {
+        let ev = parsed.events[j]
+        let _ = db.exec_params(
+            "INSERT INTO session_events (session_id, seq, turn_idx, kind, role, tool_name, intent, is_error, preview, timestamp, duration_ms, byte_offset, byte_len) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                bsqlite.OwnedVal.text(ev.session_id),
+                bsqlite.OwnedVal.Int(ev.seq),
+                bsqlite.OwnedVal.Int(ev.turn_idx),
+                bsqlite.OwnedVal.text(ev.kind),
+                bsqlite.OwnedVal.text(ev.role),
+                bsqlite.OwnedVal.text(ev.tool_name),
+                bsqlite.OwnedVal.text(ev.intent),
+                bsqlite.OwnedVal.Int(if ev.is_error { 1 } else { 0 }),
+                bsqlite.OwnedVal.text(ev.preview),
+                bsqlite.OwnedVal.text(ev.timestamp),
+                bsqlite.OwnedVal.Int(ev.duration_ms),
+                bsqlite.OwnedVal.Int(ev.byte_offset),
+                bsqlite.OwnedVal.Int(ev.byte_len),
+            ],
+        ) catch { e => fail s_bsql_err("insert event", e) }
+    }
+}
+
+/// Incrementally scans session roots, parses new/changed JSONL files with `std.json.Cursor`,
+/// classifies frustrations, and stores summaries + FTS5 turn index in `sessions.db`.
+pub fn SessionStore.index_roots(
+    mut s: SessionStore,
+    roots: [(str, str)],
+    force: bool,
+) -> SessionIndexReport needs { std.sys.Fs, std.sys.Clock } fails { MemError } {
+    let t_total0 = std.sys.Clock.now()
+
+    // Collect existing (path -> (size, mtime_ns)) for O(1) skip
+    let existing = Map.new<str, (i64, i64)>()
+    if !force {
+        let rows = s.db.query("SELECT path, file_size, file_mtime_ns FROM sessions") catch {
+            e => fail s_bsql_err("load existing sessions", e)
+        }
+        for i in 0..rows.rows.len() {
+            let r = rows.rows[i]
+            existing.insert(s_cell_str(r, 0), (s_cell_i64(r, 1), s_cell_i64(r, 2)))
+        }
+    }
+
+    let files: Vec<(str, str)> = []
+    for r_i in 0..roots.len() {
+        let (root_dir, harness) = roots[r_i]
+        collect_jsonl_files(root_dir, harness, mut files)
+    }
+
+    let scanned: u64 = files.len()
+    let indexed: u64 = 0
+    let skipped: u64 = 0
+    let total_bytes: u64 = 0
+    let parsed_bytes: u64 = 0
+    let total_turns: u64 = 0
+    let total_events: u64 = 0
+    let frust_sessions: u64 = 0
+    let frust_turns: u64 = 0
+    let parse_ns: u64 = 0
+    let db_ns: u64 = 0
+
+    let batch_open = false
+    let in_batch: u64 = 0
+
+    for i in 0..files.len() {
+        let (fpath, harness) = files[i]
+        let st = std.sys.Fs.stat(fpath) catch { _ => continue }
+        let fsize = st.len
+        let fmtime = st.modified.ns
+        total_bytes += fsize
+
+        if !force {
+            if (try existing.get(fpath)) is .Ok((old_sz, old_mt)) {
+                if old_sz == fsize.to_i64() && old_mt == fmtime {
+                    skipped += 1
+                    continue
+                }
+            }
+        }
+
+        let raw = std.sys.Fs.read(fpath) catch { _ => continue }
+        let t_p0 = std.sys.Clock.now()
+        let parsed = parse_session_bytes(fpath, harness, raw.view_of(), fmtime)
+        parse_ns += (std.sys.Clock.now() - t_p0)
+        parsed_bytes += raw.len()
+
+        total_turns += parsed.turns.len()
+        total_events += parsed.events.len()
+        if parsed.summary.max_frustration >= 0.45 {
+            frust_sessions += 1
+        }
+        frust_turns += parsed.summary.frustrated_turns.to_u64()
+
+        let t_d0 = std.sys.Clock.now()
+        if !batch_open {
+            let _ = s.db.exec("BEGIN IMMEDIATE;") catch { e => fail s_bsql_err("begin batch", e) }
+            batch_open = true
+        }
+        insert_parsed_session(mut s.db, parsed) catch {
+            e => {
+                let _ = try s.db.exec("ROLLBACK;")
+                fail e
+            }
+        }
+        in_batch += 1
+        indexed += 1
+
+        // Commit every 10 sessions + passive WAL checkpoint to keep WAL tiny
+        if in_batch >= 10 {
+            let _ = s.db.exec("COMMIT;") catch { e => fail s_bsql_err("commit batch", e) }
+            let _ = try s.db.exec("PRAGMA wal_checkpoint(PASSIVE);")
+            batch_open = false
+            in_batch = 0
+        }
+        db_ns += (std.sys.Clock.now() - t_d0)
+    }
+
+    if batch_open {
+        let t_d0 = std.sys.Clock.now()
+        let _ = s.db.exec("COMMIT;") catch { e => fail s_bsql_err("commit final batch", e) }
+        let _ = try s.db.exec("PRAGMA wal_checkpoint(PASSIVE);")
+        db_ns += (std.sys.Clock.now() - t_d0)
+    }
+
+    let total_us = (std.sys.Clock.now() - t_total0) / 1000
+    let parse_us = parse_ns / 1000
+    let db_us = db_ns / 1000
+    let mb_per_s = if parse_us > 0 {
+        (parsed_bytes.to_f64() / (1024.0 * 1024.0)) / (parse_us.to_f64() / 1_000_000.0)
+    } else {
+        0.0
+    }
+
+    SessionIndexReport {
+        files_scanned: scanned,
+        files_indexed: indexed,
+        files_skipped: skipped,
+        total_bytes: total_bytes,
+        parsed_bytes: parsed_bytes,
+        total_turns: total_turns,
+        total_events: total_events,
+        frustrated_sessions: frust_sessions,
+        frustrated_turns: frust_turns,
+        parse_us: parse_us,
+        db_us: db_us,
+        total_us: total_us,
+        parse_mb_per_sec: mb_per_s,
+    }
+}
+
+/// Pure in-memory streaming JSON parse + frustration benchmark across all session files (no DB writes).
+pub fn benchmark_session_parse(roots: [(str, str)]) -> SessionIndexReport needs { std.sys.Fs, std.sys.Clock } {
+    let t0 = std.sys.Clock.now()
+    let files: Vec<(str, str)> = []
+    for r_i in 0..roots.len() {
+        let (root_dir, harness) = roots[r_i]
+        collect_jsonl_files(root_dir, harness, mut files)
+    }
+    let total_bytes: u64 = 0
+    let total_turns: u64 = 0
+    let total_events: u64 = 0
+    let frust_sessions: u64 = 0
+    let frust_turns: u64 = 0
+    let parse_ns: u64 = 0
+
+    for i in 0..files.len() {
+        let (fpath, harness) = files[i]
+        let raw = std.sys.Fs.read(fpath) catch { _ => continue }
+        total_bytes += raw.len()
+        let tp0 = std.sys.Clock.now()
+        let parsed = parse_session_bytes(fpath, harness, raw.view_of(), 0)
+        parse_ns += (std.sys.Clock.now() - tp0)
+        total_turns += parsed.turns.len()
+        total_events += parsed.events.len()
+        if parsed.summary.max_frustration >= 0.45 { frust_sessions += 1 }
+        frust_turns += parsed.summary.frustrated_turns.to_u64()
+    }
+
+    let total_us = (std.sys.Clock.now() - t0) / 1000
+    let parse_us = parse_ns / 1000
+    let mb_per_s = if parse_us > 0 {
+        (total_bytes.to_f64() / (1024.0 * 1024.0)) / (parse_us.to_f64() / 1_000_000.0)
+    } else {
+        0.0
+    }
+    SessionIndexReport {
+        files_scanned: files.len(),
+        files_indexed: files.len(),
+        files_skipped: 0,
+        total_bytes: total_bytes,
+        parsed_bytes: total_bytes,
+        total_turns: total_turns,
+        total_events: total_events,
+        frustrated_sessions: frust_sessions,
+        frustrated_turns: frust_turns,
+        parse_us: parse_us,
+        db_us: 0,
+        total_us: total_us,
+        parse_mb_per_sec: mb_per_s,
+    }
+}
+
+priv fn row_to_session_summary(r: bsqlite.OutRow) -> SessionSummary {
+    let trigs_s = s_cell_str(r, 26)
+    let trigs = std.json.decode<Vec<str>>(trigs_s) catch { _ => [] }
+    SessionSummary {
+        session_id: s_cell_str(r, 0),
+        harness: s_cell_str(r, 1),
+        path: s_cell_str(r, 2),
+        project: s_cell_str(r, 3),
+        cwd: s_cell_str(r, 4),
+        title: s_cell_str(r, 5),
+        model: s_cell_str(r, 6),
+        is_subagent: s_cell_i64(r, 7) != 0,
+        started_at: s_cell_str(r, 8),
+        updated_at: s_cell_str(r, 9),
+        file_size: s_cell_i64(r, 10),
+        turns_count: s_cell_i64(r, 12),
+        events_count: s_cell_i64(r, 13),
+        tool_calls: s_cell_i64(r, 14),
+        tool_errors: s_cell_i64(r, 15),
+        api_errors: s_cell_i64(r, 16),
+        rule_violations: s_cell_i64(r, 17),
+        total_tokens: s_cell_i64(r, 18),
+        total_cost_usd: s_cell_f64(r, 19),
+        max_frustration: s_cell_f64(r, 20),
+        avg_frustration: s_cell_f64(r, 21),
+        max_user_frustration: s_cell_f64(r, 22),
+        max_trace_friction: s_cell_f64(r, 23),
+        frustrated_turns: s_cell_i64(r, 24),
+        severity: s_cell_str(r, 25),
+        top_triggers: move trigs,
+        first_user_msg: s_cell_str(r, 27),
+    }
+}
+
+pub fn SessionStore.list_sessions(
+    mut s: SessionStore,
+    project: str,
+    model: str,
+    min_frustration: f64,
+    mode: str,
+    sort: str,
+    limit: u64,
+) -> Vec<SessionSummary> needs { std.sys.Fs } fails { MemError } {
+    let lim = if limit == 0 || limit > 250 { 100u64 } else { limit }
+    let order_sql = if sort == "frustration" {
+        "max_frustration DESC, frustrated_turns DESC, updated_at DESC"
+    } else if sort == "cost" {
+        "total_cost_usd DESC, updated_at DESC"
+    } else if sort == "errors" {
+        "tool_errors DESC, max_frustration DESC"
+    } else if sort == "size" {
+        "file_size DESC"
+    } else {
+        "updated_at DESC"
+    }
+
+    let extra_where = if mode == "silent_thrash" {
+        "AND max_trace_friction >= 0.45 AND max_user_frustration < 0.45"
+    } else if mode == "user_frustrated" {
+        "AND max_user_frustration >= 0.45"
+    } else if mode == "top_level" {
+        "AND is_subagent = 0"
+    } else {
+        ""
+    }
+
+    let sql = "SELECT session_id, harness, path, project, cwd, title, model, is_subagent, started_at, updated_at, file_size, file_mtime_ns, turns_count, events_count, tool_calls, tool_errors, api_errors, rule_violations, total_tokens, total_cost_usd, max_frustration, avg_frustration, max_user_frustration, max_trace_friction, frustrated_turns, severity, top_triggers_json, first_user_msg FROM sessions WHERE (? = '' OR project = ?) AND (? = '' OR model = ?) AND max_frustration >= ? ${extra_where} ORDER BY ${order_sql} LIMIT ?"
+    let rows = s.db.query_params(
+        sql,
+        [
+            bsqlite.OwnedVal.text(project),
+            bsqlite.OwnedVal.text(project),
+            bsqlite.OwnedVal.text(model),
+            bsqlite.OwnedVal.text(model),
+            bsqlite.OwnedVal.Real(min_frustration),
+            bsqlite.OwnedVal.Int(lim.to_i64()),
+        ],
+    ) catch { e => fail s_bsql_err("list_sessions", e) }
+
+    let out: Vec<SessionSummary> = []
+    for i in 0..rows.rows.len() {
+        out.push(row_to_session_summary(rows.rows[i]))
+    }
+    out
+}
+
+priv fn sanitize_session_fts(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = std.bytes.Bytes.new()
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+        if ok {
+            cur.push_byte(b)
+        } else if !cur.is_empty() {
+            if (try cur.to_str()) is .Ok(tok) {
+                if !tok.is_empty() { out.push(move tok) }
+            }
+            cur.clear()
+        }
+    }
+    if !cur.is_empty() {
+        if (try cur.to_str()) is .Ok(tok) {
+            if !tok.is_empty() { out.push(move tok) }
+        }
+    }
+    out
+}
+
+priv fn collect_turn_hits(rows: bsqlite.RowSet) -> Vec<TurnSearchHit> {
+    let out: Vec<TurnSearchHit> = []
+    for i in 0..rows.rows.len() {
+        let r = rows.rows[i]
+        let trigs = std.json.decode<Vec<str>>(s_cell_str(r, 9)) catch { _ => [] }
+        out.push(TurnSearchHit {
+            session_id: s_cell_str(r, 0),
+            title: s_cell_str(r, 1),
+            project: s_cell_str(r, 2),
+            model: s_cell_str(r, 3),
+            turn_idx: s_cell_i64(r, 4),
+            timestamp: s_cell_str(r, 5),
+            user_snippet: compact_preview(s_cell_str(r, 6), 240),
+            assistant_snippet: compact_preview(s_cell_str(r, 7), 220),
+            frustration_score: s_cell_f64(r, 8),
+            severity: severity_bucket(s_cell_f64(r, 8)),
+            triggers: move trigs,
+            tool_errors: s_cell_i64(r, 10),
+        })
+    }
+    out
+}
+
+pub fn SessionStore.search_turns(
+    mut s: SessionStore,
+    query: str,
+    project: str,
+    min_frustration: f64,
+    limit: u64,
+) -> Vec<TurnSearchHit> needs { std.sys.Fs } fails { MemError } {
+    let lim = if limit == 0 || limit > 100 { 30u64 } else { limit }
+    let terms = sanitize_session_fts(query)
+    if terms.is_empty() {
+        let rows = s.db.query_params(
+            "SELECT t.session_id, s.title, s.project, t.model, t.turn_idx, t.timestamp, t.user_text, t.assistant_text, t.frustration_score, t.triggers_json, t.tool_errors FROM session_turns t JOIN sessions s ON s.session_id = t.session_id WHERE (? = '' OR s.project = ?) AND t.frustration_score >= ? ORDER BY t.frustration_score DESC, t.timestamp DESC LIMIT ?",
+            [
+                bsqlite.OwnedVal.text(project),
+                bsqlite.OwnedVal.text(project),
+                bsqlite.OwnedVal.Real(min_frustration),
+                bsqlite.OwnedVal.Int(lim.to_i64()),
+            ],
+        ) catch { e => fail s_bsql_err("search_turns empty", e) }
+        return collect_turn_hits(rows)
+    }
+
+    let and_buf = std.bytes.Bytes.new()
+    for i in 0..terms.len() {
+        if i > 0 { and_buf.push_byte(' ') }
+        and_buf.push_byte('"')
+        and_buf.push_str(terms[i])
+        and_buf.push_byte('"')
+    }
+    let fts_and = and_buf.to_str() catch { _ => "" }
+
+    let sql = "SELECT t.session_id, s.title, s.project, t.model, t.turn_idx, t.timestamp, t.user_text, t.assistant_text, t.frustration_score, t.triggers_json, t.tool_errors FROM session_turns_fts f JOIN session_turns t ON t.seq = f.rowid JOIN sessions s ON s.session_id = t.session_id WHERE session_turns_fts MATCH ? AND (? = '' OR s.project = ?) AND t.frustration_score >= ? ORDER BY bm25(session_turns_fts), t.frustration_score DESC LIMIT ?"
+    let rows = s.db.query_params(
+        sql,
+        [
+            bsqlite.OwnedVal.text(fts_and),
+            bsqlite.OwnedVal.text(project),
+            bsqlite.OwnedVal.text(project),
+            bsqlite.OwnedVal.Real(min_frustration),
+            bsqlite.OwnedVal.Int(lim.to_i64()),
+        ],
+    ) catch { e => fail s_bsql_err("search_turns fts", e) }
+
+    if !rows.is_empty() || terms.len() <= 1 {
+        return collect_turn_hits(rows)
+    }
+
+    // Per-term fallback (since bsqlite FTS5 doesn't support OR operator)
+    let merged: Vec<TurnSearchHit> = []
+    let seen = Set.new<str>()
+    for ti in 0..terms.len() {
+        if merged.len() >= lim { break }
+        let single = "\"${terms[ti]}\""
+        let part = s.db.query_params(
+            sql,
+            [
+                bsqlite.OwnedVal.text(single),
+                bsqlite.OwnedVal.text(project),
+                bsqlite.OwnedVal.text(project),
+                bsqlite.OwnedVal.Real(min_frustration),
+                bsqlite.OwnedVal.Int(lim.to_i64()),
+            ],
+        ) catch { e => fail s_bsql_err("search_turns fallback", e) }
+        let hits = collect_turn_hits(part)
+        for j in 0..hits.len() {
+            if merged.len() >= lim { break }
+            let h = hits[j]
+            let key = "${h.session_id}:${h.turn_idx}"
+            if seen.insert(move key) {
+                merged.push(h.clone())
+            }
+        }
+    }
+    merged
+}
+
+pub fn SessionStore.get_session_detail(mut s: SessionStore, session_id: str) -> Option<SessionDetail> needs { std.sys.Fs } fails { MemError } {
+    let srows = s.db.query_params(
+        "SELECT session_id, harness, path, project, cwd, title, model, is_subagent, started_at, updated_at, file_size, file_mtime_ns, turns_count, events_count, tool_calls, tool_errors, api_errors, rule_violations, total_tokens, total_cost_usd, max_frustration, avg_frustration, max_user_frustration, max_trace_friction, frustrated_turns, severity, top_triggers_json, first_user_msg FROM sessions WHERE session_id = ? LIMIT 1",
+        [bsqlite.OwnedVal.text(session_id)],
+    ) catch { e => fail s_bsql_err("get_session", e) }
+    if srows.is_empty() { return .None }
+    let summary = row_to_session_summary(srows.rows[0])
+
+    let trows = s.db.query_params(
+        "SELECT session_id, turn_idx, timestamp, user_text, assistant_text, thinking_preview, model, tool_calls, tool_errors, api_errors, rule_violations, duration_ms, tokens_in, tokens_out, cost_usd, user_frustration, trace_friction, frustration_score, severity, triggers_json, user_byte_offset, user_byte_len FROM session_turns WHERE session_id = ? ORDER BY turn_idx ASC",
+        [bsqlite.OwnedVal.text(session_id)],
+    ) catch { e => fail s_bsql_err("get_session turns", e) }
+
+    let turns: Vec<SessionTurn> = []
+    for i in 0..trows.rows.len() {
+        let r = trows.rows[i]
+        let trigs = std.json.decode<Vec<str>>(s_cell_str(r, 19)) catch { _ => [] }
+        turns.push(SessionTurn {
+            session_id: s_cell_str(r, 0),
+            turn_idx: s_cell_i64(r, 1),
+            timestamp: s_cell_str(r, 2),
+            user_text: s_cell_str(r, 3),
+            assistant_text: s_cell_str(r, 4),
+            thinking_preview: s_cell_str(r, 5),
+            model: s_cell_str(r, 6),
+            tool_calls: s_cell_i64(r, 7),
+            tool_errors: s_cell_i64(r, 8),
+            api_errors: s_cell_i64(r, 9),
+            rule_violations: s_cell_i64(r, 10),
+            duration_ms: s_cell_i64(r, 11),
+            tokens_in: s_cell_i64(r, 12),
+            tokens_out: s_cell_i64(r, 13),
+            cost_usd: s_cell_f64(r, 14),
+            user_frustration: s_cell_f64(r, 15),
+            trace_friction: s_cell_f64(r, 16),
+            frustration_score: s_cell_f64(r, 17),
+            severity: s_cell_str(r, 18),
+            triggers: move trigs,
+            user_byte_offset: s_cell_i64(r, 20),
+            user_byte_len: s_cell_i64(r, 21),
+        })
+    }
+
+    let erows = s.db.query_params(
+        "SELECT session_id, seq, turn_idx, kind, role, tool_name, intent, is_error, preview, timestamp, duration_ms, byte_offset, byte_len FROM session_events WHERE session_id = ? ORDER BY seq ASC LIMIT 4000",
+        [bsqlite.OwnedVal.text(session_id)],
+    ) catch { e => fail s_bsql_err("get_session events", e) }
+
+    let events: Vec<TraceEvent> = []
+    for i in 0..erows.rows.len() {
+        let r = erows.rows[i]
+        events.push(TraceEvent {
+            session_id: s_cell_str(r, 0),
+            seq: s_cell_i64(r, 1),
+            turn_idx: s_cell_i64(r, 2),
+            kind: s_cell_str(r, 3),
+            role: s_cell_str(r, 4),
+            tool_name: s_cell_str(r, 5),
+            intent: s_cell_str(r, 6),
+            is_error: s_cell_i64(r, 7) != 0,
+            preview: s_cell_str(r, 8),
+            timestamp: s_cell_str(r, 9),
+            duration_ms: s_cell_i64(r, 10),
+            byte_offset: s_cell_i64(r, 11),
+            byte_len: s_cell_i64(r, 12),
+        })
+    }
+
+    .Some(SessionDetail {
+        session: move summary,
+        turns: move turns,
+        events: move events,
+    })
+}
+
+/// Lazily reads one raw JSONL record from disk by exact `(byte_offset, byte_len)` for an indexed session.
+pub fn SessionStore.read_raw_record(
+    mut s: SessionStore,
+    session_id: str,
+    byte_offset: u64,
+    byte_len: u64,
+) -> Option<str> needs { std.sys.Fs } fails { MemError } {
+    let rows = s.db.query_params(
+        "SELECT path FROM sessions WHERE session_id = ? LIMIT 1",
+        [bsqlite.OwnedVal.text(session_id)],
+    ) catch { e => fail s_bsql_err("read_raw_record path", e) }
+    if rows.is_empty() { return .None }
+    let path = s_cell_str(rows.rows[0], 0)
+    // Cap single lazy read at 256 KB so massive base64 image lines don't choke the browser
+    let capped = if byte_len > 262144 { 262144u64 } else { byte_len }
+    let fd = std.sys.Fs.open(path, .Read) catch { e => fail io_err("open session jsonl", e) }
+    defer std.sys.Fs.close_quiet(move fd)
+    let buf = std.sys.Fs.read_exact_at(fd, byte_offset, capped) catch { e => fail io_err("read_exact_at", e) }
+    let txt = std.text.from_utf8_slice(buf.view_of()) catch { _ => "(binary / non-utf8 slice)" }
+    .Some(move txt)
+}
+
+/// Computes corpus-wide frustration & friction analytics across all indexed sessions.
+pub fn SessionStore.frustration_insights(mut s: SessionStore, top_n: u64) -> FrustrationInsights needs { std.sys.Fs } fails { MemError } {
+    let n = if top_n == 0 || top_n > 50 { 20u64 } else { top_n }
+
+    let kpi = s.db.query("SELECT COUNT(*), COALESCE(SUM(turns_count), 0), COALESCE(SUM(file_size), 0), COALESCE(SUM(total_cost_usd), 0.0), COALESCE(SUM(tool_calls), 0), COALESCE(SUM(tool_errors), 0), COALESCE(SUM(CASE WHEN max_frustration >= 0.45 THEN 1 ELSE 0 END), 0), COALESCE(SUM(CASE WHEN max_frustration >= 0.70 THEN 1 ELSE 0 END), 0), COALESCE(SUM(CASE WHEN max_trace_friction >= 0.45 AND max_user_frustration < 0.45 THEN 1 ELSE 0 END), 0) FROM sessions") catch {
+        e => fail s_bsql_err("insights kpi", e)
+    }
+    let kr = kpi.rows[0]
+
+    // Aggregate trigger frequencies across all frustrated turns
+    let trig_rows = s.db.query("SELECT triggers_json FROM session_turns WHERE frustration_score >= 0.25") catch {
+        e => fail s_bsql_err("insights triggers", e)
+    }
+    let trig_map = Map.new<str, i64>()
+    for i in 0..trig_rows.rows.len() {
+        let arr = std.json.decode<Vec<str>>(s_cell_str(trig_rows.rows[i], 0)) catch { _ => [] }
+        for j in 0..arr.len() {
+            let tg = arr[j]
+            // Normalize parameterized trace triggers e.g. `trace:error_streak(4)` -> `trace:error_streak`
+            let key = if (try tg.find("(")) is .Ok(p) { tg[0..p].clone() } else { tg.clone() }
+            let cur = trig_map.get(key) ?? 0
+            trig_map.insert(move key, cur + 1)
+        }
+    }
+    let top_triggers: Vec<TriggerStat> = []
+    let t_entries = trig_map.entries()
+    for _ in 0..12u64 {
+        let best_k = "".clone()
+        let best_v: i64 = 0
+        for ei in 0..t_entries.len() {
+            let (k, v) = t_entries[ei]
+            let seen = false
+            for si in 0..top_triggers.len() {
+                if top_triggers[si].trigger == k { seen = true; break }
+            }
+            if !seen && v > best_v {
+                best_v = v
+                best_k = k.clone()
+            }
+        }
+        if best_v == 0 { break }
+        top_triggers.push(TriggerStat { trigger: move best_k, count: best_v })
+    }
+
+    // Tool error stats
+    let tool_rows = s.db.query("SELECT tool_name, COUNT(*), COALESCE(SUM(is_error), 0) FROM session_events WHERE kind = 'tool_result' AND tool_name != '' GROUP BY tool_name ORDER BY SUM(is_error) DESC, COUNT(*) DESC LIMIT 15") catch {
+        e => fail s_bsql_err("insights tools", e)
+    }
+    let tool_errors: Vec<ToolErrorStat> = []
+    for i in 0..tool_rows.rows.len() {
+        let r = tool_rows.rows[i]
+        let tot = s_cell_i64(r, 1)
+        let errs = s_cell_i64(r, 2)
+        let rate = if tot > 0 { (errs.to_f64() * 100.0) / tot.to_f64() } else { 0.0 }
+        tool_errors.push(ToolErrorStat {
+            tool_name: s_cell_str(r, 0),
+            total_calls: tot,
+            error_calls: errs,
+            error_rate_pct: rate,
+        })
+    }
+
+    // By project
+    let proj_rows = s.db.query("SELECT project, COUNT(*), COALESCE(SUM(CASE WHEN max_frustration >= 0.45 THEN 1 ELSE 0 END), 0), COALESCE(AVG(max_frustration), 0.0), COALESCE(SUM(tool_errors), 0), COALESCE(SUM(total_cost_usd), 0.0) FROM sessions GROUP BY project ORDER BY SUM(CASE WHEN max_frustration >= 0.45 THEN 1 ELSE 0 END) DESC, COUNT(*) DESC LIMIT 15") catch {
+        e => fail s_bsql_err("insights projects", e)
+    }
+    let by_project: Vec<GroupFrustrationStat> = []
+    for i in 0..proj_rows.rows.len() {
+        let r = proj_rows.rows[i]
+        by_project.push(GroupFrustrationStat {
+            name: s_cell_str(r, 0),
+            sessions: s_cell_i64(r, 1),
+            frustrated_sessions: s_cell_i64(r, 2),
+            avg_max_frustration: s_cell_f64(r, 3),
+            total_tool_errors: s_cell_i64(r, 4),
+            total_cost_usd: s_cell_f64(r, 5),
+        })
+    }
+
+    // By model
+    let mod_rows = s.db.query("SELECT CASE WHEN model = '' THEN '(unknown)' ELSE model END, COUNT(*), COALESCE(SUM(CASE WHEN max_frustration >= 0.45 THEN 1 ELSE 0 END), 0), COALESCE(AVG(max_frustration), 0.0), COALESCE(SUM(tool_errors), 0), COALESCE(SUM(total_cost_usd), 0.0) FROM sessions GROUP BY model ORDER BY COUNT(*) DESC LIMIT 12") catch {
+        e => fail s_bsql_err("insights models", e)
+    }
+    let by_model: Vec<GroupFrustrationStat> = []
+    for i in 0..mod_rows.rows.len() {
+        let r = mod_rows.rows[i]
+        by_model.push(GroupFrustrationStat {
+            name: s_cell_str(r, 0),
+            sessions: s_cell_i64(r, 1),
+            frustrated_sessions: s_cell_i64(r, 2),
+            avg_max_frustration: s_cell_f64(r, 3),
+            total_tool_errors: s_cell_i64(r, 4),
+            total_cost_usd: s_cell_f64(r, 5),
+        })
+    }
+
+    let hottest = s.search_turns("", "", 0.45, n)?
+
+    FrustrationInsights {
+        total_sessions: s_cell_i64(kr, 0),
+        total_turns: s_cell_i64(kr, 1),
+        total_bytes: s_cell_i64(kr, 2),
+        total_cost_usd: s_cell_f64(kr, 3),
+        total_tool_calls: s_cell_i64(kr, 4),
+        total_tool_errors: s_cell_i64(kr, 5),
+        frustrated_sessions: s_cell_i64(kr, 6),
+        high_frustration_sessions: s_cell_i64(kr, 7),
+        silent_thrash_sessions: s_cell_i64(kr, 8),
+        top_triggers: move top_triggers,
+        tool_errors: move tool_errors,
+        by_project: move by_project,
+        by_model: move by_model,
+        hottest_turns: move hottest,
+    }
+}

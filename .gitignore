@@ -1,0 +1,8 @@
+.blood/
+target/
+*.o
+*.out
+/bloodtest
+/BloodTest.app/
+/bloodtest.local.json
+.DS_Store

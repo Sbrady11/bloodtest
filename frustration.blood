@@ -1,0 +1,402 @@
+namespace bloodtest
+
+@derive(std.Json, Eq, Show)
+pub struct FrustrationScore {
+    pub user_score: f64
+    pub trace_score: f64
+    pub score: f64
+    pub severity: str
+    pub triggers: Vec<str>
+}
+
+/// Fast pure-Blood exp(-z) approximation via range reduction + 6 squarings,
+/// used for logistic sigmoid `1 / (1 + exp(-z))`. Accurate to <0.005 on [-10, 10].
+pub fn sigmoid(z: f64) -> f64 {
+    if z >= 12.0 { return 1.0 }
+    if z <= -12.0 { return 0.0 }
+    let x = -z / 64.0
+    let y = 1.0 + x
+    // y^64 via 6 squarings
+    let y2 = y * y
+    let y4 = y2 * y2
+    let y8 = y4 * y4
+    let y16 = y8 * y8
+    let y32 = y16 * y16
+    let y64 = y32 * y32
+    1.0 / (1.0 + y64)
+}
+
+pub fn severity_bucket(score: f64) -> str {
+    if score >= 0.85 { return "critical" }
+    if score >= 0.70 { return "high" }
+    if score >= 0.45 { return "medium" }
+    if score >= 0.25 { return "low" }
+    "none"
+}
+
+priv fn to_lower_ascii(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 'A' && b <= 'Z' {
+            out.push_byte(b + 32)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() catch { _ => s.clone() }
+}
+
+priv fn is_word_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+/// Case-insensitive whole-word/phrase check on an already-lowercased string.
+priv fn contains_phrase(lower: str, phrase: str) -> bool {
+    let n = lower.len()
+    let m = phrase.len()
+    if m == 0 || m > n { return false }
+    let start: u64 = 0
+    while start + m <= n {
+        let tail = lower[start..]
+        if (try tail.find(phrase)) is .Ok(rel) {
+            let pos = start + rel
+            let left_ok = pos == 0 || !is_word_byte(lower.byte(pos - 1))
+            let right_pos = pos + m
+            let right_ok = right_pos >= n || !is_word_byte(lower.byte(right_pos))
+            if left_ok && right_ok {
+                return true
+            }
+            start = pos + 1
+        } else {
+            return false
+        }
+    }
+    false
+}
+
+priv fn is_common_acronym(w: str) -> bool {
+    w == "JSON" || w == "JSONL" || w == "HTML" || w == "HTTP" || w == "HTTPS"
+        || w == "API" || w == "SSO" || w == "REST" || w == "SSR" || w == "CMS"
+        || w == "SQL" || w == "FTS5" || w == "UUID" || w == "CORS" || w == "CSRF"
+        || w == "TODO" || w == "NOTE" || w == "MUST" || w == "NEVER" || w == "TRUE"
+        || w == "FALSE" || w == "NULL" || w == "HEAD" || w == "POST" || w == "PATCH"
+        || w == "DELETE" || w == "AUTH" || w == "PROD" || w == "STAGE" || w == "CDN"
+        || w == "POS" || w == "WCAG" || w == "ARIA" || w == "WASM" || w == "LLVM"
+        || w == "POSIX" || w == "UTF8" || w == "YAML" || w == "TOML" || w == "REGEX"
+        || w == "REST" || w == "GRPC" || w == "OAUTH" || w == "SAML" || w == "SKUS"
+        || w == "APP" || w == "JIRA" || w == "NEXT" || w == "AGENT" || w == "TAIL"
+        || w == "ONLY" || w == "NONE" || w == "FAIL" || w == "PASS" || w == "WARN"
+        || w == "INFO" || w == "SKIP" || w == "DONE" || w == "TEST" || w == "DOCS"
+        || w == "DIFF" || w == "PATH" || w == "FILE" || w == "LINE" || w == "CODE"
+        || w == "REPO" || w == "HEAD" || w == "MAIN" || w == "BASE" || w == "WORK"
+}
+
+/// Counts genuine ALL-CAPS emphasis words (len >= 4, all uppercase ASCII letters, not a known acronym).
+priv fn count_shouting_words(raw: str) -> u64 {
+    let count: u64 = 0
+    let i: u64 = 0
+    let n = raw.len()
+    while i < n {
+        while i < n && !is_word_byte(raw.byte(i)) { i += 1 }
+        let start = i
+        let all_upper = true
+        let has_digit_or_under = false
+        while i < n && is_word_byte(raw.byte(i)) {
+            let b = raw.byte(i)
+            if b >= 'a' && b <= 'z' { all_upper = false }
+            if (b >= '0' && b <= '9') || b == '_' { has_digit_or_under = true }
+            i += 1
+        }
+        let wlen = i - start
+        if all_upper && !has_digit_or_under && wlen >= 4 && wlen <= 16 {
+            let word = raw[start..i].clone()
+            if !is_common_acronym(word) {
+                count += 1
+            }
+        }
+    }
+    count
+}
+
+priv fn strip_system_tags(raw: str) -> str {
+    // Ignore injected <system-reminder>...</system-reminder> wrappers so harness boilerplate never triggers false positives
+    let out = raw.clone()
+    loop {
+        if (try out.find("<system-reminder")) is .Ok(a) {
+            let after = out[a..].clone()
+            if (try after.find("</system-reminder>")) is .Ok(b) {
+                let end = a + b + 18
+                let left = out[0..a].clone()
+                let right = if end < out.len() { out[end..].clone() } else { "" }
+                out = "${left} ${right}"
+                continue
+            }
+        }
+        break
+    }
+    out.trim().clone()
+}
+
+priv fn add_trigger(mut triggers: Vec<str>, label: str) {
+    for i in 0..triggers.len() {
+        if triggers[i] == label { return }
+    }
+    triggers.push(label.clone())
+}
+
+/// Scores user-expressed frustration from a single user message using a weighted logistic model.
+pub fn score_user_message(
+    raw_text: str,
+    prev_turn_errors: u64,
+    turn_idx: u64,
+) -> (f64, Vec<str>) {
+    let clean = strip_system_tags(raw_text)
+    if clean.is_empty() {
+        return (0.0, [])
+    }
+
+    let lower = to_lower_ascii(clean)
+    let triggers: Vec<str> = []
+
+    // Logistic bias tuned so neutral prompts sit near ~0.04 and genuine frustration crosses 0.45-0.95
+    let logit: f64 = -3.1
+
+    // 1. Explicit anger / profanity / exasperation
+    let anger_phrases = [
+        "wtf", "ffs", "ugh", "fuck", "fucking", "shit", "shitty", "bullshit",
+        "damn", "goddamn", "ridiculous", "frustrating", "frustrated", "annoying",
+        "useless", "garbage", "terrible", "pathetic", "horrible", "stupid",
+        "what the hell", "are you kidding", "come on", "seriously",
+    ]
+    let anger_hits: u64 = 0
+    for i in 0..anger_phrases.len() {
+        if contains_phrase(lower, anger_phrases[i]) {
+            anger_hits += 1
+        }
+    }
+    if anger_hits > 0 {
+        logit += 2.8 + (if anger_hits > 1 { 0.8 } else { 0.0 })
+        add_trigger(mut triggers, "user:explicit_frustration")
+    }
+
+    // 2. Persistent failure ("still broken", "didn't work", "failed again")
+    let still_broken_phrases = [
+        "still broken", "still failing", "still fails", "still getting", "still seeing",
+        "still not working", "still doesn't work", "still does not work", "still wrong",
+        "still has", "still there", "didn't work", "did not work", "doesn't work",
+        "does not work", "not working", "failed again", "broke it", "you broke",
+        "made it worse", "same error", "same issue", "nothing changed", "no change",
+    ]
+    let broken_hits: u64 = 0
+    for i in 0..still_broken_phrases.len() {
+        if contains_phrase(lower, still_broken_phrases[i]) {
+            broken_hits += 1
+        }
+    }
+    if broken_hits > 0 {
+        logit += 2.5 + (if broken_hits > 1 { 0.7 } else { 0.0 })
+        add_trigger(mut triggers, "user:still_broken")
+    }
+
+    // 3. Direct correction / rejection of agent action
+    let correction_phrases = [
+        "that's wrong", "thats wrong", "this is wrong", "you're wrong", "not what i asked",
+        "not what i wanted", "not what i meant", "didn't ask for", "did not ask",
+        "wrong file", "wrong branch", "wrong repo", "that's not", "thats not",
+        "no, ", "nope", "incorrect", "hallucinating", "hallucinated", "making things up",
+        "you missed", "you forgot", "you skipped",
+    ]
+    let corr_hits: u64 = 0
+    for i in 0..correction_phrases.len() {
+        if contains_phrase(lower, correction_phrases[i]) {
+            corr_hits += 1
+        }
+    }
+    // Check leading "no " or exact "no" on follow-up turns
+    if turn_idx > 0 && (lower == "no" || lower.starts_with("no ") || lower.starts_with("no,") || lower.starts_with("no.")) {
+        corr_hits += 1
+    }
+    if corr_hits > 0 {
+        logit += 2.1 + (if corr_hits > 1 { 0.6 } else { 0.0 })
+        add_trigger(mut triggers, "user:direct_correction")
+    }
+
+    // 4. Stop / undo / abort commands
+    let stop_phrases = [
+        "stop doing", "just stop", "please stop", "stop!", "don't do that",
+        "do not do that", "don't touch", "do not touch", "never mind", "nevermind",
+        "forget it", "undo that", "revert that", "roll it back", "rollback",
+        "abort", "cancel that", "scrap that", "start over",
+    ]
+    let stop_hits: u64 = 0
+    for i in 0..stop_phrases.len() {
+        if contains_phrase(lower, stop_phrases[i]) {
+            stop_hits += 1
+        }
+    }
+    if stop_hits > 0 {
+        logit += 2.4
+        add_trigger(mut triggers, "user:stop_or_revert")
+    }
+
+    // 5. Repeated / ignored instructions
+    let repeat_phrases = [
+        "i already said", "i already told", "i told you", "as i said",
+        "for the second time", "for the third time", "once again", "try again",
+        "why did you", "why are you", "why would you", "you ignored",
+        "read what i", "read my", "did you even read", "pay attention",
+        "we already", "keep telling you",
+    ]
+    let rep_hits: u64 = 0
+    for i in 0..repeat_phrases.len() {
+        if contains_phrase(lower, repeat_phrases[i]) {
+            rep_hits += 1
+        }
+    }
+    if rep_hits > 0 {
+        logit += 2.2
+        add_trigger(mut triggers, "user:ignored_or_repeat")
+    }
+
+    // 6. Emphasis cues: repeated punctuation & genuine shouting words
+    let has_multi_q = clean.contains("??") || clean.contains("?!") || clean.contains("!?")
+    let has_multi_ex = clean.contains("!!")
+    if has_multi_q {
+        logit += 1.2
+        add_trigger(mut triggers, "user:multi_question")
+    }
+    if has_multi_ex && (anger_hits > 0 || broken_hits > 0 || corr_hits > 0 || stop_hits > 0) {
+        logit += 0.9
+        add_trigger(mut triggers, "user:emphatic_exclamation")
+    }
+    let shout_cnt = count_shouting_words(clean)
+    if shout_cnt >= 2 {
+        logit += 1.3
+        add_trigger(mut triggers, "user:all_caps_emphasis")
+    } else if shout_cnt == 1 && (corr_hits > 0 || broken_hits > 0 || stop_hits > 0) {
+        logit += 0.6
+        add_trigger(mut triggers, "user:all_caps_emphasis")
+    }
+
+    // 7. Context multiplier: terse follow-up immediately after a multi-error turn
+    if turn_idx > 0 && prev_turn_errors >= 2 && clean.len() <= 60 && (corr_hits > 0 || broken_hits > 0 || rep_hits > 0 || has_multi_q) {
+        logit += 0.7
+        add_trigger(mut triggers, "context:after_tool_errors")
+    }
+
+    // 8. Positive / relief damping (prevents false positives on "awesome, that fixed the broken test!")
+    let pos_phrases = [
+        "thanks", "thank you", "awesome", "perfect", "looks good", "lgtm",
+        "great job", "nice work", "love it", "that worked", "works great", "nice!",
+    ]
+    let pos_hits: u64 = 0
+    for i in 0..pos_phrases.len() {
+        if contains_phrase(lower, pos_phrases[i]) {
+            pos_hits += 1
+        }
+    }
+    if pos_hits > 0 {
+        logit -= 1.6
+    }
+
+    let score = if triggers.is_empty() { 0.0 } else { sigmoid(logit) }
+    (score, move triggers)
+}
+
+/// Scores behavioral trace-level friction inside a single turn (tool thrash, error streaks,
+/// provider retries/errors, rule violations, aborts).
+pub fn score_trace_friction(
+    tool_calls: u64,
+    tool_errors: u64,
+    max_err_streak: u64,
+    max_same_tool_err: u64,
+    worst_tool_name: str,
+    api_errors: u64,
+    provider_retries: u64,
+    rule_violations: u64,
+    aborted: bool,
+) -> (f64, Vec<str>) {
+    let triggers: Vec<str> = []
+    let logit: f64 = -3.2
+
+    if max_err_streak >= 4 {
+        logit += 3.0
+        add_trigger(mut triggers, "trace:error_streak(${max_err_streak})")
+    } else if max_err_streak >= 2 {
+        logit += 1.8
+        add_trigger(mut triggers, "trace:error_streak(${max_err_streak})")
+    }
+
+    if max_same_tool_err >= 3 {
+        logit += 2.2
+        let tname = if worst_tool_name.is_empty() { "tool" } else { worst_tool_name.clone() }
+        add_trigger(mut triggers, "trace:retry_loop(${tname}x${max_same_tool_err})")
+    }
+
+    if tool_errors >= 5 {
+        logit += 1.6
+        add_trigger(mut triggers, "trace:high_tool_errors(${tool_errors})")
+    } else if tool_errors >= 3 && tool_calls > 0 && (tool_errors * 100 / tool_calls) >= 40 {
+        logit += 1.3
+        add_trigger(mut triggers, "trace:high_error_rate(${tool_errors}/${tool_calls})")
+    }
+
+    if api_errors > 0 {
+        logit += 2.1
+        add_trigger(mut triggers, "trace:api_error(${api_errors})")
+    }
+
+    if provider_retries >= 2 {
+        logit += 1.4
+        add_trigger(mut triggers, "trace:provider_retries(${provider_retries})")
+    }
+
+    if rule_violations > 0 {
+        logit += 1.4
+        add_trigger(mut triggers, "trace:rule_violation(${rule_violations})")
+    }
+
+    if aborted {
+        logit += 2.3
+        add_trigger(mut triggers, "trace:aborted")
+    }
+
+    if tool_calls >= 25 && tool_errors >= 2 {
+        logit += 1.0
+        add_trigger(mut triggers, "trace:heavy_churn(${tool_calls}_calls)")
+    }
+
+    let score = if triggers.is_empty() { 0.0 } else { sigmoid(logit) }
+    (score, move triggers)
+}
+
+/// Combines user linguistic frustration + behavioral trace friction into one unified score.
+pub fn combine_frustration(
+    user_score: f64,
+    user_triggers: Vec<str>,
+    trace_score: f64,
+    trace_triggers: Vec<str>,
+) -> FrustrationScore {
+    let scaled_trace = trace_score * 0.85
+    let hi = if user_score > scaled_trace { user_score } else { scaled_trace }
+    let lo = if user_score < scaled_trace { user_score } else { scaled_trace }
+    let combined = hi + (lo * 0.25)
+    let clamped = if combined > 1.0 { 1.0 } else if combined < 0.0 { 0.0 } else { combined }
+
+    let merged: Vec<str> = []
+    for i in 0..user_triggers.len() {
+        add_trigger(mut merged, user_triggers[i])
+    }
+    for i in 0..trace_triggers.len() {
+        add_trigger(mut merged, trace_triggers[i])
+    }
+
+    FrustrationScore {
+        user_score: user_score,
+        trace_score: trace_score,
+        score: clamped,
+        severity: severity_bucket(clamped),
+        triggers: move merged,
+    }
+}

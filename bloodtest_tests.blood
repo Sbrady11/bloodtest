@@ -1,0 +1,332 @@
+namespace bloodtest
+
+test "memories write-through, FTS5 search, supersede, and full JSONL ledger rebuild" {
+  provide { std.sys.Host } {
+    let tmp = std.r#test.TempDir.with_prefix("bloodtest_test_mem")?
+    defer { let _ = try tmp.close() }
+    let dir = tmp.path().clone()
+
+    let m2_id = ""
+    let m3_id = ""
+    {
+        let store = Store.open(dir)?
+        defer Store.close(move store)
+        let m1 = store.put_memory(MemoryInput {
+            scope: "repo",
+            scope_key: "acme-web",
+            kind: "quirk",
+            title: "session cookie domain mismatch",
+            body: "Use shared parent domain for hybrid SSR and SPA session bridging.",
+            tags: ["auth", "cookies", "hybrid"],
+            confidence: 0.95,
+            source: "test",
+        })?
+        let m2 = store.put_memory(MemoryInput {
+            scope: "global",
+            scope_key: "",
+            kind: "decision",
+            title: "WAL checkpoint interval",
+            body: "Checkpoint bsqlite WAL every 64 writes to stay far under the 262144-frame cap.",
+            tags: ["bsqlite", "wal"],
+            confidence: 0.9,
+            source: "test",
+        })?
+        m2_id = m2.id.clone()
+
+        let hits = store.search_memories("cookie bridge", "acme-web", "", 5)?
+        assert hits.len() == 1
+        assert hits[0].id == m1.id
+
+        let m3 = store.put_memory(MemoryInput {
+            scope: "repo",
+            scope_key: "acme-web",
+            kind: "quirk",
+            title: "session cookie domain fixed via config",
+            body: "Set app.cookies.domain in config.server.ts for hybrid cookie bridging.",
+            tags: ["auth", "cookies"],
+            supersedes_id: .Some(m1.id.clone()),
+            source: "test",
+        })?
+        m3_id = m3.id.clone()
+        let after_sup = store.search_memories("cookie", "acme-web", "", 10)?
+        assert after_sup.len() == 1
+        assert after_sup[0].id == m3.id
+    }
+
+    let rep = Store.rebuild(dir)?
+    assert rep.memories_replayed == 3
+
+    {
+        let store2 = Store.open(dir)?
+        defer Store.close(move store2)
+        let rebuilt_hits = store2.search_memories("cookie", "acme-web", "", 10)?
+        assert rebuilt_hits.len() == 1
+        assert rebuilt_hits[0].id == m3_id
+        let got_m2 = store2.get_memory(m2_id)?
+        assert got_m2 is .Some(_)
+    }
+  }
+}
+
+test "methods CRUD, run tracking, and ledger rebuild" {
+  provide { std.sys.Host } {
+    let tmp = std.r#test.TempDir.with_prefix("bloodtest_test_mth")?
+    defer { let _ = try tmp.close() }
+    let dir = tmp.path().clone()
+
+    {
+        let store = Store.open(dir)?
+        defer Store.close(move store)
+        let m = store.put_method(MethodInput {
+            slug: "cdn-smoke",
+            scope_key: "acme-web",
+            summary: "Verify CDN WAF rules after release",
+            preconditions: "deploy CLI logged in",
+            steps_md: "1. Run post-release check\n2. Inspect service logs",
+            verify_cmd: "cdn-cli waf list",
+        })?
+        assert m.pass_count == 0
+        let _ = store.record_method_run("cdn-smoke", 0, "green", "block:1")?
+        let _ = store.record_method_run("cdn-smoke", 1, "timeout", "block:2")?
+        let updated = store.get_method("cdn-smoke")?
+        let .Some(u) = updated else { assert false; return }
+        assert u.pass_count == 1
+        assert u.fail_count == 1
+    }
+
+    let rep = Store.rebuild(dir)?
+    assert rep.methods_replayed == 1
+    assert rep.method_runs_replayed == 2
+
+    {
+        let store2 = Store.open(dir)?
+        defer Store.close(move store2)
+        let .Some(u2) = store2.get_method("cdn-smoke")? else { assert false; return }
+        assert u2.pass_count == 1
+        assert u2.fail_count == 1
+        let found = store2.search_methods("WAF release", "acme-web", 5)?
+        assert found.len() == 1
+        assert found[0].slug == "cdn-smoke"
+        let partial = store2.search_methods("WAF nonexistent_token", "acme-web", 5)?
+        assert partial.len() == 1
+        assert partial[0].slug == "cdn-smoke"
+    }
+  }
+}
+
+test "skill indexing, YAML frontmatter, FTS5 search, and live SHA-256 verification" {
+  provide { std.sys.Host } {
+    let tmp = std.r#test.TempDir.with_prefix("bloodtest_test_skills")?
+    defer { let _ = try tmp.close() }
+    let dir = tmp.path().clone()
+    let skills_root = std.path.join(dir, "skills")
+    let sk_dir = std.path.join(skills_root, "demo-skill")
+    std.sys.Fs.make_dir_all(sk_dir)?
+    let sk_file = std.path.join(sk_dir, "SKILL.md")
+    let content = "---\nname: demo-skill\ndescription: Handles GraphQL caching and rate limits\n---\n# Demo Skill\nAlways inspect cache-control headers.\n"
+    std.sys.write_text(sk_file, content)?
+
+    let data_dir = std.path.join(dir, "data")
+    let store = Store.open(data_dir)?
+    defer Store.close(move store)
+    let rep1 = store.index_skills([(skills_root.clone(), "test")])?
+    assert rep1.skills_total == 1
+    assert rep1.skills_updated == 1
+
+    let rep2 = store.index_skills([(skills_root.clone(), "test")])?
+    assert rep2.skills_unchanged == 1
+    assert rep2.skills_updated == 0
+
+    let found = store.search_skills("GraphQL cache", 5)?
+    assert found.len() == 1
+    assert found[0].name == "demo-skill"
+
+    let .Some(full1) = store.get_skill("demo-skill")? else { assert false; return }
+    assert full1.verified
+
+    std.sys.write_text(sk_file, "${content}\nUpdated instruction.\n")?
+    let .Some(full2) = store.get_skill("demo-skill")? else { assert false; return }
+    assert !full2.verified
+    assert full2.body.contains("Updated instruction.")
+  }
+}
+
+test "rex NDJSON event ingestion tracks live blocks and exit failures" {
+  provide { std.sys.Host } {
+    let tmp = std.r#test.TempDir.with_prefix("bloodtest_test_rex")?
+    defer { let _ = try tmp.close() }
+    let dir = tmp.path().clone()
+    let store = Store.open(dir)?
+    defer Store.close(move store)
+
+    let ev_pwd = r#"{"type":"session_event","payload":{"session_id":"session:s1","event":{"type":"block_event","payload":{"block_id":"block:b1","creator_name":"com.superlogical.terminal","name":"pwd_changed","payload":{"pwd":"file://macbook/Users/dev/app"}}}}}"#
+    let ev_proc = r#"{"type":"session_event","payload":{"session_id":"session:s1","event":{"type":"block_event","payload":{"block_id":"block:b1","creator_name":"com.superlogical.terminal","name":"process_changed","payload":{"foreground":{"name":"omp","cwd":"/Users/dev/app"}}}}}}"#
+    let ev_exit = r#"{"type":"session_event","payload":{"session_id":"session:s1","event":{"type":"block_event","payload":{"block_id":"block:b1","creator_name":"com.superlogical.terminal","name":"child_exited","payload":{"exit_code":2,"error":"tests failed"}}}}}"#
+
+    assert store.ingest_rex_line(ev_pwd)?
+    assert store.ingest_rex_line(ev_proc)?
+    assert store.ingest_rex_line(ev_exit)?
+
+    let ctx = store.rex_context("session:s1", "/Users/dev", 10)?
+    assert ctx.blocks.len() == 1
+    assert ctx.blocks[0].pwd == "/Users/dev/app"
+    assert ctx.blocks[0].foreground == "omp"
+    assert ctx.blocks[0].last_exit == 2
+    assert ctx.recent_events.len() == 3
+  }
+}
+
+test "MCP session round-trip for initialize, tools/call, and resources/read" {
+  provide { std.sys.Host } {
+    let tmp = std.r#test.TempDir.with_prefix("bloodtest_test_mcp")?
+    defer { let _ = try tmp.close() }
+    let dir = tmp.path().clone()
+    let store = Store.open(dir)?
+    defer Store.close(move store)
+    let sessions = SessionStore.open(dir)?
+    defer SessionStore.close(move sessions)
+    let session = new_mcp_session()?
+
+    let init_req = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#
+    let _ = session.feed(std.bytes.of_str(init_req).view_of())
+    let _ = session.take_outbound()
+
+    let put_req = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"memory_put","arguments":{"title":"Use FTS5","body":"FTS5 saves 95% tokens","scope":"repo","scope_key":"bloodtest"}}}"#
+    if session.feed(std.bytes.of_str(put_req).view_of()) is .Some(ev) {
+        handle_mcp_event(mut store, mut sessions, mut session, move ev)
+    }
+    let out_put = session.take_outbound()
+    assert out_put.len() == 1
+    let put_txt = std.text.from_utf8_slice(out_put[0].bytes.view_of())?
+    assert put_txt.contains("Use FTS5")
+
+    let brief_req = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"memory_brief","arguments":{"scope_key":"bloodtest"}}}"#
+    if session.feed(std.bytes.of_str(brief_req).view_of()) is .Some(ev) {
+        handle_mcp_event(mut store, mut sessions, mut session, move ev)
+    }
+    let out_brief = session.take_outbound()
+    assert out_brief.len() == 1
+    let brief_txt = std.text.from_utf8_slice(out_brief[0].bytes.view_of())?
+    assert brief_txt.contains("Use FTS5")
+
+    let res_req = r#"{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"memory://brief"}}"#
+    if session.feed(std.bytes.of_str(res_req).view_of()) is .Some(ev) {
+        handle_mcp_event(mut store, mut sessions, mut session, move ev)
+    }
+    let out_res = session.take_outbound()
+    assert out_res.len() == 1
+    let res_txt = std.text.from_utf8_slice(out_res[0].bytes.view_of())?
+    assert res_txt.contains("Session Brief")
+  }
+}
+
+test "frustration classifier distinguishes neutral, damped positive, frustrated user, and silent trace thrash" {
+    let (s_neutral, t_neutral) = score_user_message("Can you inspect package.blood and check the FTS5 schema?", 0, 0)
+    assert s_neutral == 0.0
+    assert t_neutral.is_empty()
+
+    let (s_relief, _) = score_user_message("Awesome, thanks! That fixed the broken cookie bridge.", 0, 2)
+    assert s_relief < 0.25
+
+    let (s_mad, t_mad) = score_user_message("No, that's still broken! I already told you not to touch that file??", 3, 2)
+    assert s_mad >= 0.85
+    assert t_mad.len() >= 3
+
+    let (s_trace, t_trace) = score_trace_friction(12, 5, 4, 3, "bash", 1, 0, 1, false)
+    assert s_trace >= 0.80
+    assert !t_trace.is_empty()
+
+    let comb = combine_frustration(0.0, [], s_trace, t_trace)
+    assert comb.score >= 0.65
+    assert comb.severity == "high" || comb.severity == "medium" || comb.severity == "critical"
+}
+
+test "OMP JSONL streaming parser, bsqlite FTS5 session index, lazy raw read, and insights" {
+  provide { std.sys.Host } {
+    let tmp = std.r#test.TempDir.with_prefix("bloodtest_test_sess")?
+    defer { let _ = try tmp.close() }
+    let root = tmp.path().clone()
+    let sess_dir = std.path.join(root, "omp_sessions/my-repo")
+    std.sys.Fs.make_dir_all(sess_dir)?
+    let fpath = std.path.join(sess_dir, "2026-12-30T10-00-00-000Z_abc12345-test.jsonl")
+
+    let sample = """
+{"type":"session","version":3,"id":"abc12345-test","timestamp":"2026-12-30T10:00:00.000Z","cwd":"/Users/dev/my-repo"}
+{"type":"title_change","title":"Fix checkout cookie bug"}
+{"type":"model_change","model":"litellm/gemini-4-neon"}
+{"type":"message","timestamp":"2026-12-30T10:00:01.000Z","message":{"role":"user","content":[{"type":"text","text":"Please fix the checkout cookie bug"}]}}
+{"type":"message","timestamp":"2026-12-30T10:00:03.000Z","message":{"role":"assistant","model":"litellm/gemini-4-neon","duration":1200,"usage":{"input":1000,"output":200,"totalTokens":1200,"cost":{"total":0.05}},"content":[{"type":"thinking","thinking":"Inspecting auth cookies"},{"type":"toolCall","name":"bash","intent":"Run tests"}]}}
+{"type":"message","timestamp":"2026-12-30T10:00:04.000Z","message":{"role":"toolResult","toolName":"bash","isError":true,"content":[{"type":"text","text":"FAIL checkout.test.ts"}]}}
+{"type":"message","timestamp":"2026-12-30T10:00:05.000Z","message":{"role":"toolResult","toolName":"bash","isError":true,"content":[{"type":"text","text":"FAIL checkout.test.ts again"}]}}
+{"type":"message","timestamp":"2026-12-30T10:00:06.000Z","message":{"role":"assistant","model":"litellm/gemini-4-neon","duration":900,"usage":{"input":1200,"output":150,"totalTokens":1350,"cost":{"total":0.06}},"content":[{"type":"text","text":"I updated the test."}]}}
+{"type":"message","timestamp":"2026-12-30T10:00:10.000Z","message":{"role":"user","content":[{"type":"text","text":"No, that's still broken! Why did you edit the wrong file??"}]}}
+{"type":"message","timestamp":"2026-12-30T10:00:12.000Z","message":{"role":"assistant","model":"litellm/gemini-4-neon","duration":800,"usage":{"input":1400,"output":180,"totalTokens":1580,"cost":{"total":0.07}},"content":[{"type":"text","text":"Apologies, reverting and fixing auth.server.ts."}]}}
+"""
+    std.sys.write_text(fpath, sample)?
+
+    let data_dir = std.path.join(root, "db")
+    let sstore = SessionStore.open(data_dir)?
+    defer SessionStore.close(move sstore)
+
+    let rep = sstore.index_roots([(std.path.join(root, "omp_sessions"), "omp")], false)?
+    assert rep.files_indexed == 1
+    assert rep.total_turns == 2
+    assert rep.frustrated_sessions == 1
+
+    // Second incremental pass skips unchanged file
+    let rep2 = sstore.index_roots([(std.path.join(root, "omp_sessions"), "omp")], false)?
+    assert rep2.files_skipped == 1
+    assert rep2.files_indexed == 0
+
+    // FTS5 search finds the frustrated turn
+    let hits = sstore.search_turns("wrong file", "my-repo", 0.45, 10)?
+    assert hits.len() == 1
+    assert hits[0].turn_idx == 1
+    assert hits[0].frustration_score >= 0.70
+
+    // Detail + lazy O(1) raw JSON read from exact byte offset
+    let .Some(det) = sstore.get_session_detail("abc12345-test")? else { assert false; return }
+    assert det.session.tool_errors == 2
+    assert det.turns.len() == 2
+    assert det.events.len() >= 4
+    let raw_opt = sstore.read_raw_record("abc12345-test", det.turns[1].user_byte_offset.to_u64(), det.turns[1].user_byte_len.to_u64())?
+    let .Some(raw_txt) = raw_opt else { assert false; return }
+    assert raw_txt.contains("still broken")
+
+    // Insights aggregate
+    let ins = sstore.frustration_insights(10)?
+    assert ins.total_sessions == 1
+    assert ins.frustrated_sessions == 1
+    assert !ins.top_triggers.is_empty()
+    assert !ins.tool_errors.is_empty()
+
+    // Widget snapshot build & write parity
+    let snap = build_widget_snapshot(mut sstore, 1798624820, 300)?
+    assert snap.total_sessions == 1
+    assert snap.frustrated_sessions == 1
+    assert snap.recent_sessions.len() == 1
+    let wpath = std.path.join(root, "widget.json")
+    write_widget_snapshot(wpath, snap)?
+    let wtxt = std.sys.Fs.read_text(wpath)?
+    assert wtxt.contains("abc12345-test")
+  }
+}
+
+test "bloodtest.json config loader honors CLI > JSON > defaults" {
+  provide { std.sys.Host } {
+    let tmp = std.r#test.TempDir.with_prefix("bloodtest_cfg")?
+    defer { let _ = try tmp.close() }
+    let cfg_path = std.path.join(tmp.path(), "custom.json")
+    std.sys.write_text(cfg_path, r#"{"port":8123,"watch_poll_ms":2500,"data_dir":"/tmp/bt_custom"}"#)?
+
+    let c1 = load_effective_config(.Some(cfg_path.clone()), false, .None, .None, .None)
+    assert c1.port == 8123
+    assert c1.watch_poll_ms == 2500
+    assert c1.data_dir == "/tmp/bt_custom"
+
+    let c2 = load_effective_config(.Some(cfg_path), false, .Some("/tmp/bt_cli"), .Some(9001), .Some(500))
+    assert c2.port == 9001
+    assert c2.watch_poll_ms == 500
+    assert c2.data_dir == "/tmp/bt_cli"
+  }
+}

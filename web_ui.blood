@@ -1,0 +1,1189 @@
+namespace bloodtest
+
+pub fn browser_html() -> str {
+    r##"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>BloodTest</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<style>
+  /* Light Linear-style tokens (dtc-intake-agent) + strict anti-slop craft floor:
+     no eyebrows, no filler subtitles, no nested cards, no middle-dot separators,
+     no ghost border+shadow pairs, color strictly for state. */
+  :root {
+    color-scheme: light;
+    --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --surface: #ffffff;
+    --panel: rgb(255 255 255 / 78%);
+    --panel-strong: rgb(255 255 255 / 95%);
+    --subtle: rgb(23 25 35 / 3.5%);
+    --hover: rgb(23 25 35 / 4.5%);
+    --ink: #1f2023;
+    --ink-strong: #0f172a;
+    --ink-2: #5b616e;
+    --ink-3: #838a96;
+    --line: rgb(23 25 35 / 9%);
+    --line-soft: rgb(23 25 35 / 6%);
+    --line-strong: rgb(23 25 35 / 16%);
+    --chrome: #111827;
+    --chrome-hover: #253044;
+    --accent: #2f6fd0;
+    --accent-soft: #eaf1fc;
+    --positive: #12855f;
+    --positive-soft: #e6f6ef;
+    --notice: #b45309;
+    --notice-soft: #fef3c7;
+    --alert: #dc2626;
+    --alert-soft: #fff1f2;
+  }
+
+  * { box-sizing: border-box; }
+  html { min-width: 320px; height: 100%; }
+  body {
+    margin: 0; height: 100%; overflow: hidden;
+    display: flex; flex-direction: column;
+    font-family: var(--font-sans); font-size: 14px; line-height: 1.5;
+    color: var(--ink); -webkit-font-smoothing: antialiased;
+    background: linear-gradient(168deg, #fdfdff 0%, #f3f6fb 56%, #e9eff8 100%);
+    background-attachment: fixed;
+  }
+
+  h1, h2, h3 { margin: 0; font-weight: 650; letter-spacing: -0.02em; color: var(--ink-strong); }
+  button, input, select, textarea { font: inherit; }
+  button:not(:disabled) { cursor: pointer; }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+    outline-offset: 2px;
+  }
+
+  /* Consistent 1.6px SVG icons */
+  .ic { width: 15px; height: 15px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
+  .ic-sm { width: 13px; height: 13px; }
+
+  /* Top navigation bar */
+  .topnav {
+    flex: none; height: 56px; width: 100%;
+    display: flex; align-items: center; justify-content: center; padding: 0 20px;
+    border-bottom: 1px solid var(--line);
+    background: rgb(255 255 255 / 76%);
+    backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  }
+  .topnav-inner { width: 100%; max-width: 1320px; display: flex; align-items: center; gap: 10px; }
+  .brand {
+    display: inline-flex; align-items: center; gap: 8px;
+    font-weight: 700; font-size: 14.5px; color: var(--ink-strong); text-decoration: none;
+    margin-right: 10px; background: none; border: 0; padding: 0;
+  }
+  .brand-mark {
+    width: 22px; height: 22px; border-radius: 6px; background: var(--chrome); color: #fff;
+    display: grid; place-items: center;
+  }
+
+  .nav-tabs { display: flex; align-items: center; gap: 2px; }
+  .nav-tab {
+    display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 11px;
+    border: 0; border-radius: 7px; background: transparent;
+    color: var(--ink-2); font-size: 13.5px; font-weight: 600; transition: background 120ms, color 120ms;
+  }
+  .nav-tab:hover { background: var(--hover); color: var(--ink); }
+  .nav-tab.active { background: var(--surface); color: var(--ink-strong); border: 1px solid var(--line); }
+  .nav-count {
+    font-size: 11.5px; font-variant-numeric: tabular-nums; font-weight: 650;
+    color: var(--alert);
+  }
+
+  .nav-right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+
+  .powerbar-trigger {
+    display: inline-flex; height: 32px; align-items: center; gap: 8px; padding: 0 8px 0 10px;
+    border: 1px solid var(--line); border-radius: 8px; background: var(--surface);
+    color: var(--ink-2); font-size: 12.5px; font-weight: 500;
+  }
+  .powerbar-trigger:hover { border-color: var(--line-strong); color: var(--ink); }
+  .powerbar-trigger kbd {
+    border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 4px;
+    background: var(--subtle); color: var(--ink-2); font: 600 10px var(--font-mono); padding: 1px 5px;
+  }
+
+  /* Calm status control: solid dot, no always-on pulsing */
+  .watch-btn {
+    display: inline-flex; height: 32px; align-items: center; gap: 7px; padding: 0 11px;
+    border: 1px solid var(--line); border-radius: 8px; background: var(--surface);
+    color: var(--ink); font-size: 12.5px; font-weight: 600;
+  }
+  .watch-btn:hover { border-color: var(--line-strong); }
+  .watch-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--positive); }
+  .watch-btn.paused .watch-dot { background: var(--ink-3); }
+  .watch-btn.syncing .watch-dot { background: var(--notice); }
+
+  /* Buttons: consistent solid/bordered 8px radius, never pill soup */
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    height: 32px; padding: 0 11px; border-radius: 8px; border: 1px solid var(--line);
+    background: var(--surface); color: var(--ink); font-size: 12.5px; font-weight: 600;
+    transition: background 120ms, border-color 120ms;
+  }
+  .btn:hover { border-color: var(--line-strong); background: #fff; }
+  .btn.primary { background: var(--chrome); border-color: var(--chrome); color: #fff; }
+  .btn.primary:hover { background: var(--chrome-hover); border-color: var(--chrome-hover); }
+  .btn.ghost { background: transparent; border-color: transparent; color: var(--ink-2); }
+  .btn.ghost:hover { background: var(--hover); color: var(--ink); }
+  .btn.sm { height: 28px; padding: 0 9px; font-size: 12px; border-radius: 7px; }
+
+  /* Workspace views */
+  main { flex: 1; display: flex; min-height: 0; overflow: hidden; }
+  .view { flex: 1; display: none; min-height: 0; overflow: hidden; }
+  .view.active { display: flex; }
+
+  .page-scroll { flex: 1; overflow-y: auto; padding: 24px 24px 48px; }
+  .page-container { width: 100%; max-width: 1180px; margin: 0 auto; display: flex; flex-direction: column; gap: 22px; }
+
+  /* Hairline panel (border ONLY, no ghost border+shadow pairing) */
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+
+  /* Single compact summary strip instead of decorative KPI card grids */
+  .summary-strip {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
+  }
+  @media (max-width: 820px) { .summary-strip { grid-template-columns: repeat(2, 1fr); } }
+  .metric-cell {
+    padding: 14px 18px; border-right: 1px solid var(--line-soft);
+    display: flex; flex-direction: column; gap: 3px;
+  }
+  .metric-cell:last-child { border-right: 0; }
+  .metric-lbl { font-size: 12px; color: var(--ink-2); font-weight: 500; }
+  .metric-val { font-size: 22px; font-weight: 700; letter-spacing: -0.025em; font-variant-numeric: tabular-nums; color: var(--ink-strong); }
+  .metric-val.alert { color: var(--alert); }
+  .metric-val.notice { color: var(--notice); }
+  .metric-val.positive { color: var(--positive); }
+  .metric-sub { font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+
+  /* Status dot & single restrained tag */
+  .tone-dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--ink-3); }
+  .tone-dot.none, .tone-dot.low { background: var(--positive); }
+  .tone-dot.medium { background: var(--notice); }
+  .tone-dot.high, .tone-dot.critical { background: var(--alert); }
+
+  .tag {
+    display: inline-flex; align-items: center; height: 22px; padding: 0 8px;
+    border-radius: 6px; font-size: 11.5px; font-weight: 600; white-space: nowrap;
+    background: var(--subtle); color: var(--ink-2); font-variant-numeric: tabular-nums;
+  }
+  .tag.none, .tag.low { background: var(--positive-soft); color: var(--positive); }
+  .tag.medium { background: var(--notice-soft); color: var(--notice); }
+  .tag.high, .tag.critical { background: var(--alert-soft); color: var(--alert); }
+  .tag.blue { background: var(--accent-soft); color: var(--accent); }
+
+  /* Grouped Linear-style lists */
+  .list-panel { overflow: hidden; }
+  .grp {
+    display: flex; height: 40px; align-items: center; gap: 10px; padding: 0 18px;
+    border-bottom: 1px solid var(--line-soft); background: var(--subtle);
+  }
+  .grp-t { font-size: 13px; font-weight: 650; color: var(--ink-strong); }
+  .grp-n { font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+
+  .action-row {
+    display: flex; align-items: center; gap: 14px; padding: 13px 18px;
+    border-bottom: 1px solid var(--line-soft);
+  }
+  .action-row:last-child { border-bottom: 0; }
+  .action-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .action-title { font-size: 14px; font-weight: 600; color: var(--ink-strong); }
+  .action-desc { font-size: 12.5px; color: var(--ink-2); }
+  .action-controls { display: flex; align-items: center; gap: 6px; flex: none; }
+
+  .list-row {
+    display: flex; min-height: 48px; align-items: center; gap: 12px; padding: 9px 18px;
+    border-bottom: 1px solid var(--line-soft); cursor: pointer; transition: background 100ms;
+  }
+  .list-row:last-child { border-bottom: 0; }
+  .list-row:hover { background: var(--hover); }
+  .row-key { width: 42px; flex: none; font: 600 12px var(--font-mono); color: var(--ink-3); font-variant-numeric: tabular-nums; }
+  .row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  .row-title { font-size: 13.5px; font-weight: 600; color: var(--ink-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row-sub { font-size: 12.5px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row-right { display: flex; align-items: center; gap: 10px; flex: none; }
+
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 900px) { .two-col { grid-template-columns: 1fr; } }
+
+  .bar-row { display: flex; align-items: center; gap: 12px; padding: 8px 18px; border-bottom: 1px solid var(--line-soft); font-size: 13px; }
+  .bar-row:last-child { border-bottom: 0; }
+  .bar-lbl { width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+  .bar-track { flex: 1; height: 5px; background: var(--subtle); border-radius: 999px; overflow: hidden; }
+  .bar-fill { height: 100%; background: var(--accent); border-radius: 999px; }
+  .bar-val { width: 34px; text-align: right; font: 600 12px var(--font-mono); color: var(--ink-2); font-variant-numeric: tabular-nums; }
+
+  /* Tab 2: Live & Sessions */
+  .sessions-shell {
+    flex: 1; width: 100%; max-width: 1320px; margin: 0 auto;
+    display: flex; flex-direction: column; min-height: 0; padding: 14px 20px 18px; gap: 12px;
+  }
+  .filters-bar { flex: none; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+  .toolbar { display: flex; min-height: 46px; align-items: center; gap: 8px; flex-wrap: wrap; padding: 7px 12px; border-bottom: 1px solid var(--line-soft); }
+  .tb-find {
+    display: flex; align-items: center; gap: 7px; flex: 1 1 240px; min-width: 180px;
+    padding: 0 10px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line); color: var(--ink-3);
+  }
+  .tb-find:focus-within { border-color: var(--accent); }
+  .tb-input { width: 100%; height: 30px; border: 0; background: none; color: var(--ink); font-size: 13px; outline: none; }
+  .tb-sel {
+    height: 32px; padding: 0 24px 0 10px; border: 1px solid var(--line); border-radius: 8px;
+    background: var(--surface); color: var(--ink); font-size: 12.5px; font-weight: 500; cursor: pointer;
+    appearance: none;
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10'><path d='M2.4 4l2.6 2.6L7.6 4' fill='none' stroke='%23838a96' stroke-width='1.4' stroke-linecap='round'/></svg>");
+    background-position: right 8px center; background-repeat: no-repeat;
+  }
+  .views { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; padding: 6px 10px; }
+  .chip {
+    display: inline-flex; height: 30px; align-items: center; gap: 6px; padding: 0 10px;
+    border: 1px solid transparent; border-radius: 7px; background: transparent;
+    color: var(--ink-2); font-size: 12.5px; font-weight: 600;
+  }
+  .chip:hover { background: var(--hover); color: var(--ink); }
+  .chip.on { background: var(--surface); border-color: var(--line); color: var(--ink-strong); }
+  .chip b { color: var(--ink-3); font-size: 11.5px; font-variant-numeric: tabular-nums; font-weight: 600; }
+
+  .split-body { flex: 1; display: flex; gap: 14px; min-height: 0; overflow: hidden; }
+  .sess-pane { width: 350px; flex: none; display: flex; flex-direction: column; overflow: hidden; }
+  .sess-list { flex: 1; overflow-y: auto; }
+  .sess-item { padding: 11px 14px; border-bottom: 1px solid var(--line-soft); cursor: pointer; transition: background 100ms; }
+  .sess-item:last-child { border-bottom: 0; }
+  .sess-item:hover { background: var(--hover); }
+  .sess-item.selected { background: var(--surface); box-shadow: inset 2px 0 0 var(--accent); }
+  .sess-top { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+  .sess-title { flex: 1; min-width: 0; font-size: 13.5px; font-weight: 600; color: var(--ink-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sess-meta { font-size: 12px; color: var(--ink-3); display: flex; gap: 12px; font-variant-numeric: tabular-nums; }
+  .sess-snip { font-size: 12px; color: var(--ink-2); margin-top: 4px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+  .detail-pane { flex: 1; min-width: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+  .detail-pane > * { flex-shrink: 0; }
+  .detail-head { padding: 16px 18px; display: flex; flex-direction: column; gap: 10px; }
+  .detail-title { font-size: 16.5px; font-weight: 700; color: var(--ink-strong); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .detail-diag { font-size: 13.5px; color: var(--ink-2); }
+  .detail-meta { display: flex; flex-wrap: wrap; gap: 18px; font-size: 12.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+  .detail-meta b { color: var(--ink-strong); font-weight: 650; }
+
+  .spark-bar { display: flex; align-items: flex-end; gap: 3px; height: 24px; padding: 3px 5px; background: var(--subtle); border-radius: 7px; }
+  .spark-seg { flex: 1; min-width: 4px; max-width: 16px; border-radius: 2px; cursor: pointer; }
+  .spark-seg:hover { opacity: 0.72; }
+
+  .turn-card { overflow: hidden; }
+  .turn-head {
+    display: flex; align-items: center; gap: 10px; padding: 9px 15px; flex-wrap: wrap;
+    background: var(--subtle); border-bottom: 1px solid var(--line-soft); font-size: 12.5px;
+  }
+  .turn-num { font: 700 12px var(--font-mono); color: var(--accent); font-variant-numeric: tabular-nums; }
+  .turn-reason { font-size: 12.5px; color: var(--ink-2); }
+  .turn-body { padding: 13px 15px; display: flex; flex-direction: column; gap: 12px; }
+
+  /* Flat message blocks separated by spacing & tone, NOT nested cards */
+  .msg-sec { display: flex; flex-direction: column; gap: 4px; }
+  .msg-lbl { font-size: 11.5px; font-weight: 650; color: var(--ink-3); display: flex; justify-content: space-between; }
+  .msg-text { white-space: pre-wrap; word-break: break-word; font-size: 13.5px; color: var(--ink); max-height: 190px; overflow: hidden; max-width: 74ch; }
+  .msg-text.expanded { max-height: none; }
+  .msg-user-bg { background: var(--accent-soft); padding: 10px 12px; border-radius: 8px; }
+
+  .ev-list { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+  .ev-row {
+    display: flex; align-items: center; gap: 10px; padding: 5px 9px; border-radius: 7px;
+    background: var(--subtle); font-size: 12px;
+  }
+  .ev-row.err { background: var(--alert-soft); }
+  .ev-kind { font: 650 11.5px var(--font-mono); color: var(--ink-2); min-width: 64px; }
+  .ev-row.err .ev-kind { color: var(--alert); }
+  .ev-prev { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); }
+  .raw-box {
+    margin-top: 6px; padding: 10px 12px; background: #0f172a; color: #e2e8f0; border-radius: 8px;
+    font: 11.5px var(--font-mono); max-height: 240px; overflow: auto; white-space: pre-wrap; word-break: break-all;
+  }
+
+  /* Slide-over drawer (floating surface: soft elevation belongs here) */
+  .drawer-layer { position: fixed; inset: 0; z-index: 60; display: none; }
+  .drawer-layer.show { display: block; }
+  .drawer-backdrop { position: absolute; inset: 0; background: rgb(15 23 42 / 24%); }
+  .drawer-panel {
+    position: absolute; inset: 0 0 0 auto; width: 100%; max-width: 440px;
+    background: var(--panel-strong); border-left: 1px solid var(--line-strong);
+    box-shadow: -16px 0 48px rgb(15 23 42 / 14%);
+    display: flex; flex-direction: column;
+  }
+  .drawer-head { padding: 20px 22px 16px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; }
+  .drawer-head h2 { font-size: 18px; }
+  .drawer-body { flex: 1; overflow-y: auto; padding: 18px 22px; display: flex; flex-direction: column; gap: 14px; }
+  .field label { display: block; font-size: 12px; font-weight: 600; color: var(--ink-2); margin-bottom: 5px; }
+  .field input, .field select, .field textarea {
+    width: 100%; border: 1px solid var(--line-strong); border-radius: 8px;
+    background: #fff; color: var(--ink); padding: 8px 10px; font-size: 13.5px; outline: none;
+  }
+  .field input:focus, .field select:focus, .field textarea:focus { border-color: var(--accent); }
+  .drawer-foot { padding: 14px 22px 18px; border-top: 1px solid var(--line); display: flex; justify-content: flex-end; gap: 8px; }
+
+  /* ⌘K Powerbar (floating surface) */
+  .powerbar-overlay {
+    position: fixed; z-index: 70; inset: 0; display: none;
+    align-items: flex-start; justify-content: center; padding: 80px 20px 24px;
+    background: rgb(15 23 42 / 24%);
+  }
+  .powerbar-overlay.show { display: flex; }
+  .powerbar-panel {
+    width: min(600px, calc(100vw - 40px)); max-height: min(520px, calc(100vh - 110px));
+    display: flex; flex-direction: column; overflow: hidden;
+    border: 1px solid var(--line-strong); border-radius: 14px;
+    background: var(--panel-strong); box-shadow: 0 20px 56px rgb(15 23 42 / 18%);
+  }
+  .powerbar-input-wrap {
+    display: flex; min-height: 52px; align-items: center; gap: 10px; padding: 0 16px;
+    border-bottom: 1px solid var(--line); color: var(--ink-3);
+  }
+  .powerbar-input-wrap input { flex: 1; height: 50px; border: 0; outline: 0; background: none; color: var(--ink); font-size: 15px; }
+  .powerbar-results { flex: 1; overflow-y: auto; padding: 6px 8px 10px; min-height: 100px; }
+  .powerbar-sec { padding: 8px 10px 4px; color: var(--ink-3); font-size: 11px; font-weight: 650; }
+  .powerbar-row {
+    display: flex; width: 100%; min-height: 40px; align-items: center; gap: 10px;
+    padding: 6px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--ink); text-align: left;
+  }
+  .powerbar-row:hover { background: var(--hover); }
+
+  .empty-state { margin: auto; text-align: center; color: var(--ink-2); max-width: 400px; padding: 44px 20px; }
+  .toast {
+    position: fixed; bottom: 18px; right: 18px; z-index: 80;
+    background: var(--chrome); color: #fff; padding: 9px 14px; border-radius: 9px;
+    font-size: 13px; font-weight: 500; box-shadow: 0 10px 28px rgb(15 23 42 / 20%);
+    opacity: 0; pointer-events: none; transition: opacity 150ms;
+  }
+  .toast.show { opacity: 1; }
+</style>
+</head>
+<body>
+
+<header class="topnav">
+  <div class="topnav-inner">
+    <button class="brand" onclick="switchTab('actions')">
+      <span class="brand-mark">
+        <svg class="ic ic-sm" viewBox="0 0 16 16"><polyline points="1.5,9 4.5,9 6.5,4.5 9.2,12 11.2,7 14.5,7"/></svg>
+      </span>
+      <span>BloodTest</span>
+    </button>
+    <nav class="nav-tabs">
+      <button class="nav-tab active" data-tab="actions">Actions <span class="nav-count" id="tabActionCount"></span></button>
+      <button class="nav-tab" data-tab="sessions">Sessions</button>
+      <button class="nav-tab" data-tab="memory">Memory &amp; Skills</button>
+    </nav>
+    <div class="nav-right">
+      <button class="powerbar-trigger" id="powerbarBtn" title="Search traces and skills">
+        <svg class="ic ic-sm" viewBox="0 0 20 20"><circle cx="9" cy="9" r="5.5"/><path d="M13.5 13.5L17 17"/></svg>
+        <span>Search</span>
+        <kbd>⌘K</kbd>
+      </button>
+      <button class="watch-btn" id="liveToggle" title="Auto-scans local session logs every 1.5s">
+        <span class="watch-dot"></span>
+        <span id="liveLabel">Listening</span>
+      </button>
+      <button class="btn" id="reindexBtn">Re-scan</button>
+    </div>
+  </div>
+</header>
+
+<main>
+  <!-- TAB 1: ACTIONS -->
+  <section class="view active" id="view-actions">
+    <div class="page-scroll">
+      <div class="page-container" id="actionsPane">
+        <div class="empty-state">Scanning local session logs…</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 2: SESSIONS -->
+  <section class="view" id="view-sessions">
+    <div class="sessions-shell">
+      <div class="filters-bar">
+        <div class="toolbar">
+          <div class="tb-find">
+            <svg class="ic ic-sm" viewBox="0 0 20 20"><circle cx="9" cy="9" r="5.5"/><path d="M13.5 13.5L17 17"/></svg>
+            <input id="qInput" class="tb-input" type="search" placeholder="Search prompts, replies, or tool errors" />
+          </div>
+          <select id="sortSelect" class="tb-sel">
+            <option value="recent">Newest first</option>
+            <option value="frustration">Highest friction</option>
+            <option value="errors">Most tool errors</option>
+            <option value="cost">Highest spend</option>
+          </select>
+          <select id="projSelect" class="tb-sel"><option value="">All folders</option></select>
+          <button class="btn ghost sm" id="clearFiltersBtn">Reset</button>
+        </div>
+        <div class="views" id="viewChips">
+          <button class="chip on" data-mode="">All <b id="cntAll"></b></button>
+          <button class="chip" data-mode="frustrated">Friction <b id="cntFric"></b></button>
+          <button class="chip" data-mode="high">High <b id="cntHigh"></b></button>
+          <button class="chip" data-mode="user_frustrated">User pushback</button>
+          <button class="chip" data-mode="silent_thrash">Silent thrash <b id="cntThrash"></b></button>
+        </div>
+      </div>
+
+      <div class="split-body">
+        <aside class="panel sess-pane">
+          <div class="sess-list" id="sessionList"></div>
+        </aside>
+        <section class="detail-pane" id="detailPane">
+          <div class="panel empty-state">Select a session to inspect its turns and tool errors.</div>
+        </section>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 3: MEMORY & SKILLS -->
+  <section class="view" id="view-memory">
+    <div class="page-scroll">
+      <div class="page-container">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+          <h1>Memory &amp; Skills</h1>
+          <button class="btn primary" id="newMemBtn">New rule</button>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <div class="tb-find" style="flex:1">
+            <svg class="ic ic-sm" viewBox="0 0 20 20"><circle cx="9" cy="9" r="5.5"/><path d="M13.5 13.5L17 17"/></svg>
+            <input id="memQ" class="tb-input" type="search" placeholder="Filter saved rules, methods, and skills" />
+          </div>
+          <button class="btn" id="memSearchBtn">Search</button>
+        </div>
+        <div id="memResults" class="two-col"></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- Slide-over Drawer: Save Rule -->
+<div class="drawer-layer" id="memDrawer">
+  <div class="drawer-backdrop" id="drawerBg"></div>
+  <div class="drawer-panel">
+    <div class="drawer-head">
+      <h2>Save rule</h2>
+      <button class="btn ghost sm" id="mCancel" aria-label="Close">
+        <svg class="ic ic-sm" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+      </button>
+    </div>
+    <div class="drawer-body">
+      <div class="field"><label for="mTitle">Title</label><input id="mTitle" type="text" placeholder="2-strike rule for failing shell commands" /></div>
+      <div class="field"><label for="mScope">Scope</label>
+        <select id="mScope"><option value="global">Global</option><option value="repo">Repository</option></select>
+      </div>
+      <div class="field"><label for="mScopeKey">Repository key (optional)</label><input id="mScopeKey" type="text" placeholder="my-repo" /></div>
+      <div class="field"><label for="mBody">Rule</label><textarea id="mBody" rows="6"></textarea></div>
+    </div>
+    <div class="drawer-foot">
+      <button class="btn ghost" id="mCancel2">Cancel</button>
+      <button class="btn primary" id="mSave">Save rule</button>
+    </div>
+  </div>
+</div>
+
+<!-- ⌘K Global Search -->
+<div class="powerbar-overlay" id="powerbar">
+  <div class="powerbar-panel">
+    <div class="powerbar-input-wrap">
+      <svg class="ic" viewBox="0 0 20 20"><circle cx="9" cy="9" r="5.5"/><path d="M13.5 13.5L17 17"/></svg>
+      <input id="pbInput" type="text" placeholder="Search turns, rules, and skills" autocomplete="off" />
+      <button class="btn ghost sm" id="pbClose">Esc</button>
+    </div>
+    <div class="powerbar-results" id="pbResults">
+      <div style="padding:24px;text-align:center;color:var(--ink-3);font-size:13px">Type to search indexed traces and skills.</div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const CHEVRON_SVG = '<svg class="ic ic-sm" viewBox="0 0 16 16"><path d="M6 3.5L10.5 8 6 12.5"/></svg>';
+let insightsCache = null;
+let selectedSessionId = null;
+let activeMode = '';
+let onlyProblems = true;
+let liveEnabled = true;
+let lastRevision = null;
+let currentTab = 'actions';
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function fmtBytes(b) {
+  if (b >= 1048576) return (b / 1048576).toFixed(1) + ' MB';
+  if (b >= 1024) return (b / 1024).toFixed(0) + ' KB';
+  return b + ' B';
+}
+function fmtMoney(v) { return '$' + Number(v || 0).toFixed(2); }
+function parseEpochSec(v) {
+  if (!v) return 0;
+  if (typeof v === 'number') return v > 1e12 ? Math.floor(v / 1000) : v;
+  const ms = Date.parse(String(v));
+  return Number.isFinite(ms) ? Math.floor(ms / 1000) : 0;
+}
+function fmtRelTime(v) {
+  const sec = parseEpochSec(v);
+  if (!sec) return '';
+  const diff = Math.max(0, Math.floor(Date.now() / 1000) - sec);
+  if (diff < 180) return 'now';
+  if (diff < 3600) return Math.floor(diff / 60) + 'm ago';
+  if (diff < 86400) return Math.floor(diff / 3600) + 'h ago';
+  return Math.floor(diff / 86400) + 'd ago';
+}
+function isActiveNow(v) {
+  const sec = parseEpochSec(v);
+  return sec > 0 && (Math.floor(Date.now() / 1000) - sec) < 180;
+}
+function humanTrigger(raw) {
+  const s = String(raw || '');
+  if (s.startsWith('user:explicit_frustration')) return 'User expressed frustration';
+  if (s.startsWith('user:still_broken')) return 'Reported still broken';
+  if (s.startsWith('user:direct_correction')) return 'User corrected agent';
+  if (s.startsWith('user:stop_or_revert')) return 'Asked to stop or revert';
+  if (s.startsWith('user:ignored_or_repeat')) return 'Repeated instruction';
+  if (s.startsWith('user:multi_question')) return 'Urgent follow-up';
+  if (s.startsWith('user:all_caps_emphasis')) return 'All-caps emphasis';
+  if (s.startsWith('context:after_tool_errors')) return 'Pushback after tool errors';
+  const mLoop = s.match(/^trace:retry_loop\((.+)x(\d+)\)$/);
+  if (mLoop) return `Retried ${mLoop[1]} ${mLoop[2]}x`;
+  const mStreak = s.match(/^trace:error_streak\((\d+)\)$/);
+  if (mStreak) return `${mStreak[1]} consecutive errors`;
+  const mHigh = s.match(/^trace:high_tool_errors\((\d+)\)$/);
+  if (mHigh) return `${mHigh[1]} failed tool calls`;
+  const mRate = s.match(/^trace:high_error_rate\((.+)\)$/);
+  if (mRate) return `High error rate (${mRate[1]})`;
+  const mChurn = s.match(/^trace:heavy_churn\((\d+)_calls\)$/);
+  if (mChurn) return `Heavy churn (${mChurn[1]} calls)`;
+  if (s.startsWith('trace:api_error')) return 'Model or API error';
+  if (s.startsWith('trace:aborted')) return 'Turn aborted';
+  if (s.startsWith('trace:rule_violation')) return 'System rule violation';
+  if (s.startsWith('trace:provider_retries')) return 'Provider retries';
+  const map = {
+    'trace:heavy_churn': 'Heavy tool churn (25+ calls)',
+    'trace:retry_loop': 'Repeated tool failure loops',
+    'trace:error_streak': 'Consecutive tool-error streaks',
+    'trace:high_tool_errors': '5+ tool errors in one turn',
+    'trace:api_error': 'Model or API errors',
+    'trace:aborted': 'Aborted turns',
+    'trace:rule_violation': 'System rule violations',
+    'trace:high_error_rate': 'High tool failure rate',
+  };
+  return map[s] || s;
+}
+
+function toast(msg) {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(window._tt);
+  window._tt = setTimeout(() => el.classList.remove('show'), 2600);
+}
+
+async function api(url, opts) {
+  const r = await fetch(url, opts);
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+
+window.switchTab = function(name) {
+  currentTab = name;
+  document.querySelectorAll('.nav-tab').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+  document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + name));
+  if (name === 'sessions' && !$('#sessionList').children.length) loadSessions();
+  if (name === 'memory') runMemSearch();
+};
+document.querySelectorAll('.nav-tab').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
+
+window.openMemModal = function({ title = '', scope = 'global', scopeKey = '', body = '' }) {
+  $('#mTitle').value = title;
+  $('#mScope').value = scope;
+  $('#mScopeKey').value = scopeKey;
+  $('#mBody').value = body;
+  $('#memDrawer').classList.add('show');
+};
+function closeDrawer() { $('#memDrawer').classList.remove('show'); }
+$('#mCancel').onclick = closeDrawer;
+$('#mCancel2').onclick = closeDrawer;
+$('#drawerBg').onclick = closeDrawer;
+$('#newMemBtn').onclick = () => openMemModal({});
+$('#mSave').onclick = async () => {
+  const title = $('#mTitle').value.trim();
+  const body = $('#mBody').value.trim();
+  if (!title || !body) return toast('Enter a title and rule');
+  await api('/api/memories', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      scope: $('#mScope').value, scope_key: $('#mScopeKey').value.trim(),
+      kind: 'decision', title, body, tags: ['guardrail'], source: 'ui',
+    }),
+  });
+  closeDrawer();
+  toast('Rule saved');
+  if (currentTab === 'memory') runMemSearch();
+};
+
+function buildRecommendations(ins) {
+  const recs = [];
+  const evalTool = ins.tool_errors.find(t => t.tool_name === 'eval');
+  if (evalTool && evalTool.error_calls >= 10) {
+    recs.push({
+      tone: 'high',
+      stat: `${evalTool.error_rate_pct.toFixed(1)}% failed`,
+      title: `Reduce eval failures (${evalTool.error_calls} of ${evalTool.total_calls})`,
+      desc: 'Check helper signatures once before scripting browser or eval calls.',
+      guardrail: '- Check exact browser and eval helper names once before retrying failed calls.',
+      ruleTitle: 'Check eval helper signatures before calling',
+      filterQuery: 'eval',
+    });
+  }
+  const bashTool = ins.tool_errors.find(t => t.tool_name === 'bash');
+  if (bashTool && bashTool.error_calls >= 20) {
+    recs.push({
+      tone: 'critical',
+      stat: `${bashTool.error_calls} errors`,
+      title: `Stop bash retry loops (${bashTool.error_calls} failed commands)`,
+      desc: 'Add a 2-strike rule to read stderr or config instead of retrying variations.',
+      guardrail: '- After 2 failing bash commands, inspect the failing script, config, or stderr before retrying.',
+      ruleTitle: '2-strike rule for failing bash commands',
+      filterMode: 'silent_thrash',
+    });
+  }
+  const editTool = ins.tool_errors.find(t => t.tool_name === 'edit');
+  if (editTool && editTool.error_calls >= 10) {
+    recs.push({
+      tone: 'medium',
+      stat: `${editTool.error_rate_pct.toFixed(1)}% failed`,
+      title: `Cut rejected edit hunks (${editTool.error_calls} of ${editTool.total_calls})`,
+      desc: 'Read exact target lines before submitting multi-hunk edits.',
+      guardrail: '- Read target lines before editing unfamiliar code instead of guessing indentation.',
+      ruleTitle: 'Read exact lines before editing',
+      filterQuery: 'edit',
+    });
+  }
+  const ruleViol = ins.top_triggers.find(t => t.trigger === 'trace:rule_violation');
+  if (ruleViol && ruleViol.count > 0) {
+    recs.push({
+      tone: 'high',
+      stat: `${ruleViol.count} events`,
+      title: `Review ${ruleViol.count} rule violations`,
+      desc: 'Clarify rules that agents broke mid-session and triggered automated injection.',
+      guardrail: '- Verify workspace rules and verification gates before running mutating commands.',
+      ruleTitle: 'Check workspace rules before mutating actions',
+      filterMode: 'frustrated',
+    });
+  }
+  if (ins.silent_thrash_sessions > 0) {
+    recs.push({
+      tone: 'medium',
+      stat: `${ins.silent_thrash_sessions} sessions`,
+      title: `Resolve silent agent thrash (${ins.silent_thrash_sessions} sessions)`,
+      desc: 'Capture recurring environment quirks as repo memories to prevent silent retry burn.',
+      guardrail: '- Save working environment setup commands to memory whenever a retry loop occurs.',
+      ruleTitle: 'Save recurring environment quirks to memory',
+      filterMode: 'silent_thrash',
+    });
+  }
+  return recs;
+}
+
+window.jumpToFilter = function({ mode = '', query = '' }) {
+  activeMode = mode;
+  $('#qInput').value = query;
+  $('#sortSelect').value = 'frustration';
+  document.querySelectorAll('#viewChips .chip').forEach(c => c.classList.toggle('on', c.dataset.mode === activeMode));
+  switchTab('sessions');
+  loadSessions();
+};
+
+async function loadInsights() {
+  const ins = await api('/api/sessions/insights?limit=12');
+  insightsCache = ins;
+
+  const totalMB = (ins.total_bytes / 1048576).toFixed(1);
+  const errPct = ins.total_tool_calls ? ((ins.total_tool_errors * 100) / ins.total_tool_calls).toFixed(1) : '0.0';
+
+  $('#tabActionCount').textContent = ins.frustrated_sessions > 0 ? ins.frustrated_sessions : '';
+  $('#cntAll').textContent = ins.total_sessions;
+  $('#cntFric').textContent = ins.frustrated_sessions;
+  $('#cntHigh').textContent = ins.high_frustration_sessions;
+  $('#cntThrash').textContent = ins.silent_thrash_sessions;
+
+  const projSel = $('#projSelect');
+  const prevProj = projSel.value;
+  projSel.innerHTML = '<option value="">All folders</option>' +
+    ins.by_project.map(p => `<option value="${esc(p.name)}">${esc(p.name)} (${p.sessions})</option>`).join('');
+  projSel.value = prevProj;
+
+  const recs = buildRecommendations(ins);
+  const maxTrig = Math.max(1, ...ins.top_triggers.map(t => t.count));
+
+  $('#actionsPane').innerHTML = `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap">
+      <h1>Session Friction &amp; Actions</h1>
+      <button class="btn primary" onclick="jumpToFilter({ mode: 'frustrated' })">Inspect ${ins.frustrated_sessions} flagged sessions</button>
+    </div>
+
+    <div class="summary-strip">
+      <div class="metric-cell">
+        <span class="metric-lbl">Flagged sessions</span>
+        <span class="metric-val alert">${ins.frustrated_sessions} / ${ins.total_sessions}</span>
+        <span class="metric-sub">${ins.high_frustration_sessions} high or critical</span>
+      </div>
+      <div class="metric-cell">
+        <span class="metric-lbl">Silent thrash</span>
+        <span class="metric-val notice">${ins.silent_thrash_sessions}</span>
+        <span class="metric-sub">Tool loops without user complaint</span>
+      </div>
+      <div class="metric-cell">
+        <span class="metric-lbl">Tool errors</span>
+        <span class="metric-val">${ins.total_tool_errors} (${errPct}%)</span>
+        <span class="metric-sub">${ins.total_tool_calls.toLocaleString()} total tool calls</span>
+      </div>
+      <div class="metric-cell">
+        <span class="metric-lbl">Tracked spend</span>
+        <span class="metric-val positive">${fmtMoney(ins.total_cost_usd)}</span>
+        <span class="metric-sub">${ins.total_turns.toLocaleString()} turns (${totalMB} MB)</span>
+      </div>
+    </div>
+
+    <div class="panel list-panel">
+      <div class="grp">
+        <h2 class="grp-t">Recommended fixes</h2>
+        <span class="grp-n">${recs.length}</span>
+      </div>
+      ${recs.map(r => `
+        <div class="action-row">
+          <span class="tone-dot ${r.tone}"></span>
+          <div class="action-copy">
+            <div class="action-title">${esc(r.title)}</div>
+            <div class="action-desc">${esc(r.desc)}</div>
+          </div>
+          <span class="tag ${r.tone}">${esc(r.stat)}</span>
+          <div class="action-controls">
+            <button class="btn sm primary" onclick='jumpToFilter(${JSON.stringify({ mode: r.filterMode || "", query: r.filterQuery || "" })})'>Inspect</button>
+            <button class="btn sm ghost" onclick='openMemModal(${JSON.stringify({ title: r.ruleTitle, scope: "global", body: r.guardrail })})'>Save rule</button>
+          </div>
+        </div>
+      `).join('')}
+    </div>
+
+    <div class="panel list-panel">
+      <div class="grp">
+        <h2 class="grp-t">Highest-friction turns</h2>
+        <span class="grp-n">${ins.hottest_turns.length}</span>
+      </div>
+      ${ins.hottest_turns.map(h => `
+        <div class="list-row" onclick="jumpToTurn('${esc(h.session_id)}', ${h.turn_idx})">
+          <span class="tone-dot ${esc(h.severity)}"></span>
+          <span class="row-key">#${h.turn_idx + 1}</span>
+          <div class="row-main">
+            <div class="row-title">${esc(h.title)}</div>
+            <div class="row-sub">${esc(h.triggers.slice(0, 2).map(humanTrigger).join(', '))}</div>
+          </div>
+          <div class="row-right">
+            <span class="tag ${esc(h.severity)}">${Math.round(h.frustration_score * 100)}%</span>
+            <span style="color:var(--ink-3)">${CHEVRON_SVG}</span>
+          </div>
+        </div>
+      `).join('')}
+    </div>
+
+    <div class="two-col">
+      <div class="panel list-panel">
+        <div class="grp"><h2 class="grp-t">Friction signals</h2><span class="grp-n">${ins.top_triggers.length}</span></div>
+        ${ins.top_triggers.slice(0, 8).map(t => `
+          <div class="bar-row">
+            <div class="bar-lbl">${esc(humanTrigger(t.trigger))}</div>
+            <div class="bar-track"><div class="bar-fill" style="width:${Math.max(4, Math.round(t.count * 100 / maxTrig))}%"></div></div>
+            <div class="bar-val">${t.count}</div>
+          </div>
+        `).join('')}
+      </div>
+      <div class="panel list-panel">
+        <div class="grp"><h2 class="grp-t">Tool failure rates</h2></div>
+        ${ins.tool_errors.filter(t => t.error_calls > 0).map(t => `
+          <div class="list-row" style="min-height:40px;cursor:default">
+            <span style="font:600 12.5px var(--font-mono);width:90px">${esc(t.tool_name)}</span>
+            <span style="font-size:12.5px;color:var(--ink-2);flex:1;font-variant-numeric:tabular-nums">${t.total_calls.toLocaleString()} calls</span>
+            <span class="tag ${t.error_rate_pct >= 7 ? 'critical' : 'medium'}">${t.error_calls} (${t.error_rate_pct.toFixed(1)}%)</span>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+  `;
+}
+
+async function loadSessions() {
+  const q = $('#qInput').value.trim();
+  const sort = $('#sortSelect').value;
+  const proj = $('#projSelect').value;
+  const list = $('#sessionList');
+
+  if (q) {
+    const minF = activeMode === 'high' ? 0.70 : (activeMode === 'frustrated' ? 0.45 : 0.0);
+    const hits = await api(`/api/sessions/search?q=${encodeURIComponent(q)}&project=${encodeURIComponent(proj)}&min_frustration=${minF}&limit=40`);
+    if (!hits.length) { list.innerHTML = '<div class="empty-state">No matching turns.</div>'; return; }
+    list.innerHTML = hits.map(h => `
+      <div class="sess-item ${selectedSessionId === h.session_id ? 'selected' : ''}" onclick="openSession('${esc(h.session_id)}', ${h.turn_idx})">
+        <div class="sess-top">
+          <span class="tone-dot ${esc(h.severity)}"></span>
+          <div class="sess-title">${esc(h.title)}</div>
+          <span class="tag ${esc(h.severity)}">#${h.turn_idx + 1}</span>
+        </div>
+        <div class="sess-snip">${esc(h.user_snippet || h.assistant_snippet)}</div>
+      </div>
+    `).join('');
+    return;
+  }
+
+  let minF = 0.0;
+  let apiMode = '';
+  if (activeMode === 'frustrated') minF = 0.45;
+  else if (activeMode === 'high') minF = 0.70;
+  else if (activeMode === 'user_frustrated' || activeMode === 'silent_thrash') apiMode = activeMode;
+
+  const rows = await api(`/api/sessions?project=${encodeURIComponent(proj)}&min_frustration=${minF}&mode=${apiMode}&sort=${sort}&limit=120`);
+  if (!rows.length) { list.innerHTML = '<div class="empty-state">No sessions match.</div>'; return; }
+  list.innerHTML = rows.map(s => {
+    const live = isActiveNow(s.updated_at);
+    return `
+      <div class="sess-item ${selectedSessionId === s.session_id ? 'selected' : ''}" onclick="openSession('${esc(s.session_id)}')">
+        <div class="sess-top">
+          <span class="tone-dot ${esc(s.severity)}"></span>
+          <div class="sess-title" title="${esc(s.title)}">${esc(s.title)}</div>
+          ${live ? '<span class="tag low">Active</span>' : (s.max_frustration >= 0.45 ? `<span class="tag ${esc(s.severity)}">${Math.round(s.max_frustration * 100)}%</span>` : '')}
+        </div>
+        <div class="sess-meta">
+          <span>${s.turns_count} turns</span>
+          <span style="${s.tool_errors > 0 ? 'color:var(--alert)' : ''}">${s.tool_errors} errors</span>
+          <span>${fmtMoney(s.total_cost_usd)}</span>
+          <span style="margin-left:auto">${fmtRelTime(s.updated_at)}</span>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+window.jumpToTurn = async function(sid, turnIdx) {
+  onlyProblems = false;
+  switchTab('sessions');
+  if (!$('#sessionList').children.length) await loadSessions();
+  await openSession(sid, turnIdx);
+};
+
+window.setOnlyProblems = function(val) {
+  onlyProblems = val;
+  if (selectedSessionId) openSession(selectedSessionId, null, false);
+};
+
+window.toggleExpand = function(elId, btn) {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  const open = el.classList.toggle('expanded');
+  btn.textContent = open ? 'Collapse' : 'Show full reply';
+};
+
+window.openSession = async function(sid, scrollTurn = null, preserveScroll = false) {
+  const pane = $('#detailPane');
+  const prevScroll = preserveScroll ? pane.scrollTop : 0;
+  selectedSessionId = sid;
+  document.querySelectorAll('.sess-item').forEach(c => c.classList.toggle('selected', c.getAttribute('onclick')?.includes(`'${sid}'`)));
+
+  const det = await api(`/api/sessions/detail?id=${encodeURIComponent(sid)}`);
+  const s = det.session;
+  const evByTurn = new Map();
+  for (const e of det.events) {
+    if (!evByTurn.has(e.turn_idx)) evByTurn.set(e.turn_idx, []);
+    evByTurn.get(e.turn_idx).push(e);
+  }
+
+  const problemTurns = det.turns.filter(t => t.frustration_score >= 0.45);
+  const shownTurns = (onlyProblems && problemTurns.length > 0 && scrollTurn === null) ? problemTurns : det.turns;
+
+  let diagnosis = `Completed cleanly across ${s.turns_count} turns with ${s.tool_errors} tool errors.`;
+  if (s.frustrated_turns > 0) {
+    const userTurns = det.turns.filter(t => t.user_frustration >= 0.45).length;
+    const thrashTurns = det.turns.filter(t => t.trace_friction >= 0.45 && t.user_frustration < 0.45).length;
+    const parts = [];
+    if (userTurns > 0) parts.push(`user pushback on ${userTurns} turn(s)`);
+    if (thrashTurns > 0) parts.push(`tool-error thrash on ${thrashTurns} turn(s)`);
+    diagnosis = `Flagged on ${s.frustrated_turns} of ${s.turns_count} turns: ${parts.join(' and ')}.`;
+  }
+
+  const sparkColor = sc => sc >= 0.85 ? 'var(--alert)' : sc >= 0.70 ? '#ea580c' : sc >= 0.45 ? 'var(--notice)' : sc >= 0.25 ? 'var(--positive)' : 'rgb(23 25 35 / 14%)';
+
+  pane.innerHTML = `
+    <div class="panel detail-head">
+      <div class="detail-title">
+        <span>${esc(s.title)}</span>
+        ${s.max_frustration >= 0.45 ? `<span class="tag ${esc(s.severity)}">${Math.round(s.max_frustration * 100)}% friction</span>` : '<span class="tag low">Smooth</span>'}
+      </div>
+      <div class="detail-diag">${esc(diagnosis)}</div>
+      <div class="detail-meta">
+        <span>Model <b>${esc(s.model || 'unknown')}</b></span>
+        <span>Tools <b>${s.tool_calls}</b> (<b style="color:${s.tool_errors ? 'var(--alert)' : 'var(--positive)'}">${s.tool_errors} failed</b>)</span>
+        <span>Spend <b>${fmtMoney(s.total_cost_usd)}</b></span>
+        <span>Size <b>${fmtBytes(s.file_size)}</b></span>
+        <span>Updated <b>${fmtRelTime(s.updated_at)}</b></span>
+      </div>
+      <div class="spark-bar">
+        ${det.turns.map(t => {
+          const h = Math.max(20, Math.round(t.frustration_score * 100));
+          const why = t.triggers.map(humanTrigger).join(', ') || 'Smooth';
+          return `<div class="spark-seg" style="height:${h}%;background:${sparkColor(t.frustration_score)}"
+            title="Turn #${t.turn_idx + 1}: ${why}"
+            onclick="onlyProblems=false; openSession('${esc(sid)}', ${t.turn_idx})"></div>`;
+        }).join('')}
+      </div>
+    </div>
+
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+      <div class="panel" style="padding:3px;display:inline-flex;gap:2px;border-radius:9px">
+        <button class="chip ${onlyProblems && problemTurns.length ? 'on' : ''}" style="height:26px" onclick="setOnlyProblems(true)">Flagged (${problemTurns.length})</button>
+        <button class="chip ${!onlyProblems || !problemTurns.length ? 'on' : ''}" style="height:26px" onclick="setOnlyProblems(false)">All turns (${det.turns.length})</button>
+      </div>
+      <button class="btn sm" onclick='openMemModal(${JSON.stringify({
+        title: "Lesson from " + s.title.slice(0, 65),
+        scope: "global",
+        body: diagnosis
+      })})'>Save lesson</button>
+    </div>
+
+    ${shownTurns.map(t => {
+      const tevs = (evByTurn.get(t.turn_idx) || []).filter(e => e.kind === 'tool_call' || e.kind === 'tool_result' || e.kind === 'error' || e.kind === 'rule_violation');
+      const errEvs = tevs.filter(e => e.is_error);
+      const asstId = `asst-${t.turn_idx}`;
+      const longAsst = (t.assistant_text || '').length > 420;
+      const whySummary = t.triggers.map(humanTrigger).join(', ');
+      return `
+        <article class="panel turn-card" id="turn-${t.turn_idx}">
+          <div class="turn-head">
+            <span class="turn-num">#${t.turn_idx + 1}</span>
+            ${t.frustration_score >= 0.45 ? `<span class="tag ${esc(t.severity)}">${Math.round(t.frustration_score * 100)}%</span>` : ''}
+            <span class="turn-reason">${esc(whySummary || `${t.tool_calls} tools, ${t.tool_errors} failed`)}</span>
+            <span style="margin-left:auto;color:var(--ink-3);font-variant-numeric:tabular-nums">${fmtMoney(t.cost_usd)}</span>
+            <button class="btn ghost sm" onclick='openMemModal(${JSON.stringify({
+              title: "Fix: " + (t.user_text || s.title).slice(0, 60),
+              scope: "global",
+              body: (whySummary ? "Signals: " + whySummary + "\\n\\n" : "") + (t.user_text || "").slice(0, 300)
+            })})'>Save rule</button>
+          </div>
+          <div class="turn-body">
+            <div class="msg-sec msg-user-bg">
+              <div class="msg-lbl"><span>Prompt</span><span style="font-family:var(--font-mono)">${esc((t.timestamp || '').slice(11, 19))}</span></div>
+              <div class="msg-text expanded">${esc(t.user_text)}</div>
+            </div>
+            ${t.assistant_text ? `
+              <div class="msg-sec">
+                <div class="msg-lbl"><span>Reply</span><span>${esc(t.model || '')}</span></div>
+                <div class="msg-text ${longAsst ? '' : 'expanded'}" id="${asstId}">${esc(t.assistant_text)}</div>
+                ${longAsst ? `<div><button class="btn ghost sm" onclick="toggleExpand('${asstId}', this)">Show full reply</button></div>` : ''}
+              </div>
+            ` : ''}
+            ${tevs.length ? `
+              <details ${errEvs.length ? 'open' : ''}>
+                <summary style="cursor:pointer;font-size:12.5px;color:${errEvs.length ? 'var(--alert)' : 'var(--ink-2)'};font-weight:600">
+                  Tool trace (${tevs.length} events${errEvs.length ? `, ${errEvs.length} failed` : ''})
+                </summary>
+                <div class="ev-list">
+                  ${tevs.slice(0, 40).map(e => `
+                    <div>
+                      <div class="ev-row ${e.is_error ? 'err' : ''}">
+                        <span class="ev-kind">${e.is_error ? 'FAILED' : esc(e.kind)}</span>
+                        <span style="color:var(--ink-strong);min-width:68px;font-weight:600">${esc(e.tool_name || '')}</span>
+                        <span class="ev-prev">${esc(e.preview)}</span>
+                        <button class="btn ghost sm" onclick="loadRaw('${esc(sid)}', ${e.byte_offset}, ${e.byte_len}, this)">Raw</button>
+                      </div>
+                    </div>
+                  `).join('')}
+                </div>
+              </details>
+            ` : ''}
+          </div>
+        </article>
+      `;
+    }).join('')}
+  `;
+
+  if (scrollTurn !== null) {
+    setTimeout(() => document.getElementById('turn-' + scrollTurn)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 40);
+  } else if (preserveScroll) {
+    pane.scrollTop = prevScroll;
+  } else {
+    pane.scrollTop = 0;
+  }
+};
+
+window.loadRaw = async function(sid, off, len, btn) {
+  const host = btn.closest('.ev-row').parentElement;
+  const existing = host.querySelector('.raw-box');
+  if (existing) { existing.remove(); return; }
+  btn.textContent = '…';
+  try {
+    const res = await api(`/api/sessions/raw?id=${encodeURIComponent(sid)}&offset=${off}&len=${len}`);
+    const pre = document.createElement('pre');
+    pre.className = 'raw-box';
+    try { pre.textContent = JSON.stringify(JSON.parse(res.raw), null, 2); }
+    catch { pre.textContent = res.raw; }
+    host.appendChild(pre);
+  } finally {
+    btn.textContent = 'Raw';
+  }
+};
+
+async function runMemSearch() {
+  const q = $('#memQ').value.trim();
+  const res = await api(`/api/search?q=${encodeURIComponent(q)}&limit=30`);
+  $('#memResults').innerHTML = `
+    <div class="panel list-panel">
+      <div class="grp"><h2 class="grp-t">Saved rules &amp; memories</h2><span class="grp-n">${res.memories.length}</span></div>
+      ${res.memories.length ? res.memories.map(m => `
+        <div class="list-row" style="cursor:default">
+          <div class="row-main">
+            <div class="row-title">${esc(m.title)}</div>
+            <div class="row-sub">${esc(m.snippet)}</div>
+          </div>
+          <span class="tag blue">${esc(m.scope)}</span>
+        </div>
+      `).join('') : '<div style="padding:22px;color:var(--ink-3);font-size:13px">No saved rules yet.</div>'}
+    </div>
+    <div class="panel list-panel">
+      <div class="grp"><h2 class="grp-t">Indexed skills</h2><span class="grp-n">${res.skills.length}</span></div>
+      ${res.skills.map(sk => `
+        <div class="list-row" style="cursor:default">
+          <div class="row-main">
+            <div class="row-title" style="font-family:var(--font-mono);font-size:12.5px;color:var(--accent)">${esc(sk.name)}</div>
+            <div class="row-sub">${esc(sk.description)}</div>
+          </div>
+          <span class="tag">${fmtBytes(sk.size_bytes)}</span>
+        </div>
+      `).join('')}
+    </div>
+  `;
+}
+
+// ⌘K Search
+function openPowerbar() { $('#powerbar').classList.add('show'); $('#pbInput').value = ''; $('#pbInput').focus(); }
+function closePowerbar() { $('#powerbar').classList.remove('show'); }
+$('#powerbarBtn').onclick = openPowerbar;
+$('#pbClose').onclick = closePowerbar;
+$('#powerbar').onclick = e => { if (e.target.id === 'powerbar') closePowerbar(); };
+document.addEventListener('keydown', e => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPowerbar(); }
+  if (e.key === 'Escape') { closePowerbar(); closeDrawer(); }
+});
+let pbTimer = null;
+$('#pbInput').oninput = () => {
+  clearTimeout(pbTimer);
+  const q = $('#pbInput').value.trim();
+  if (!q) {
+    $('#pbResults').innerHTML = '<div style="padding:24px;text-align:center;color:var(--ink-3);font-size:13px">Type to search indexed traces and skills.</div>';
+    return;
+  }
+  pbTimer = setTimeout(async () => {
+    const [turns, mem] = await Promise.all([
+      api(`/api/sessions/search?q=${encodeURIComponent(q)}&limit=8`),
+      api(`/api/search?q=${encodeURIComponent(q)}&limit=6`),
+    ]);
+    let html = '';
+    if (turns.length) {
+      html += `<div class="powerbar-sec">Session turns (${turns.length})</div>`;
+      html += turns.map(h => `
+        <button class="powerbar-row" onclick="closePowerbar(); jumpToTurn('${esc(h.session_id)}', ${h.turn_idx})">
+          <span class="tone-dot ${esc(h.severity)}"></span>
+          <span style="font-weight:600;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:210px">${esc(h.title)}</span>
+          <span style="color:var(--ink-2);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">${esc(h.user_snippet || h.assistant_snippet)}</span>
+          <span class="tag ${esc(h.severity)}">#${h.turn_idx + 1}</span>
+        </button>
+      `).join('');
+    }
+    if (mem.skills.length) {
+      html += `<div class="powerbar-sec">Skills (${mem.skills.length})</div>`;
+      html += mem.skills.map(sk => `
+        <button class="powerbar-row" onclick="closePowerbar(); switchTab('memory'); $('#memQ').value='${esc(sk.name)}'; runMemSearch()">
+          <span style="font:600 12.5px var(--font-mono);color:var(--accent)">${esc(sk.name)}</span>
+          <span style="color:var(--ink-2);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">${esc(sk.description)}</span>
+        </button>
+      `).join('');
+    }
+    $('#pbResults').innerHTML = html || '<div style="padding:24px;text-align:center;color:var(--ink-3);font-size:13px">No results.</div>';
+  }, 120);
+};
+
+document.querySelectorAll('#viewChips .chip').forEach(btn => {
+  btn.onclick = () => {
+    activeMode = btn.dataset.mode;
+    document.querySelectorAll('#viewChips .chip').forEach(c => c.classList.toggle('on', c === btn));
+    loadSessions();
+  };
+});
+
+$('#liveToggle').onclick = () => {
+  liveEnabled = !liveEnabled;
+  $('#liveToggle').classList.toggle('paused', !liveEnabled);
+  $('#liveLabel').textContent = liveEnabled ? 'Listening' : 'Paused';
+};
+
+async function pollLive() {
+  if (!liveEnabled) return;
+  try {
+    const st = await api('/api/sessions/status');
+    if (lastRevision === null) { lastRevision = st.revision; return; }
+    if (st.revision !== lastRevision) {
+      lastRevision = st.revision;
+      $('#liveToggle').classList.add('syncing');
+      $('#liveLabel').textContent = 'Syncing';
+      await loadInsights();
+      if (currentTab === 'sessions') {
+        await loadSessions();
+        if (selectedSessionId) await openSession(selectedSessionId, null, true);
+      }
+      setTimeout(() => {
+        $('#liveToggle').classList.remove('syncing');
+        $('#liveLabel').textContent = liveEnabled ? 'Listening' : 'Paused';
+      }, 450);
+    }
+  } catch {}
+}
+
+$('#reindexBtn').onclick = async () => {
+  $('#reindexBtn').textContent = 'Scanning…';
+  try {
+    const rep = await api('/api/sessions/index', { method: 'POST' });
+    toast(`Scanned ${rep.files_scanned} files (${rep.files_indexed} updated)`);
+    await loadInsights();
+    if (currentTab === 'sessions') await loadSessions();
+  } finally {
+    $('#reindexBtn').textContent = 'Re-scan';
+  }
+};
+
+let qTimer = null;
+$('#qInput').oninput = () => { clearTimeout(qTimer); qTimer = setTimeout(loadSessions, 160); };
+$('#sortSelect').onchange = loadSessions;
+$('#projSelect').onchange = loadSessions;
+$('#clearFiltersBtn').onclick = () => {
+  $('#qInput').value = ''; activeMode = ''; $('#sortSelect').value = 'recent'; $('#projSelect').value = '';
+  document.querySelectorAll('#viewChips .chip').forEach(c => c.classList.toggle('on', c.dataset.mode === ''));
+  loadSessions();
+};
+$('#memSearchBtn').onclick = runMemSearch;
+$('#memQ').onkeydown = e => { if (e.key === 'Enter') runMemSearch(); };
+
+loadInsights();
+pollLive();
+setInterval(pollLive, 1500);
+</script>
+</body>
+</html>
+"##
+}

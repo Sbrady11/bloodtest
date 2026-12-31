@@ -1,0 +1,404 @@
+namespace bloodtest
+
+@derive(std.Json)
+struct BriefArgs {
+    pub scope_key: str = ""
+    pub query: str = ""
+    pub session_id: str = ""
+    pub max_items: u64 = 5
+}
+
+@derive(std.Json)
+struct SearchMemArgs {
+    pub query: str = ""
+    pub scope_key: str = ""
+    pub kind: str = ""
+    pub limit: u64 = 10
+}
+
+@derive(std.Json)
+struct IdArgs {
+    pub id: str
+}
+
+@derive(std.Json)
+struct SlugArgs {
+    pub slug: str
+}
+
+@derive(std.Json)
+struct NameArgs {
+    pub name: str
+}
+
+@derive(std.Json)
+struct MethodSearchArgs {
+    pub query: str = ""
+    pub scope_key: str = ""
+    pub limit: u64 = 10
+}
+
+@derive(std.Json)
+struct MethodRunArgs {
+    pub slug: str
+    pub exit_code: i64 = 0
+    pub notes: str = ""
+    pub rex_block_id: str = ""
+}
+
+@derive(std.Json)
+struct SkillSearchArgs {
+    pub query: str = ""
+    pub limit: u64 = 10
+}
+
+@derive(std.Json)
+struct RexContextArgs {
+    pub session_id: str = ""
+    pub pwd_prefix: str = ""
+    pub limit: u64 = 10
+}
+
+@derive(std.Json)
+struct SessionSearchArgs {
+    pub query: str = ""
+    pub project: str = ""
+    pub min_frustration: f64 = 0.0
+    pub limit: u64 = 15
+}
+
+@derive(std.Json)
+struct SessionFrustArgs {
+    pub limit: u64 = 15
+}
+
+pub fn build_mcp_catalog() -> mcp.Catalog fails { mcp.Error } {
+    let tools: Vec<mcp.Tool> = [
+        mcp.Tool.new(
+            "memory_brief",
+            "Return a compact progressive-disclosure startup brief (~15 lines): top scoped memories, verified methods, matching skill names, and active Rex panes.",
+            mcp.Schema.parse(r#"{"type":"object","properties":{"scope_key":{"type":"string"},"query":{"type":"string"},"session_id":{"type":"string"},"max_items":{"type":"integer"}}}"#)?,
+        ),
+        mcp.Tool.new(
+            "memory_search",
+            "Full-text (FTS5) search over scoped memories. Returns compact summaries; call memory_get for full body.",
+            mcp.Schema.parse(r#"{"type":"object","properties":{"query":{"type":"string"},"scope_key":{"type":"string"},"kind":{"type":"string"},"limit":{"type":"integer"}}}"#)?,
+        ),
+        mcp.Tool.new(
+            "memory_get",
+            "Fetch full body and metadata for a single memory by id.",
+            mcp.Schema.parse(r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#)?,
+        ),
+        mcp.Tool.new(
+            "memory_put",
+            "Store a durable memory (appended to memories.jsonl and indexed in bsqlite FTS5).",
+            mcp.Schema.parse(r#"{"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"},"scope":{"type":"string"},"scope_key":{"type":"string"},"kind":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}},"confidence":{"type":"number"},"supersedes_id":{"type":"string"},"ttl_secs":{"type":"integer"},"source":{"type":"string"}},"required":["title","body"]}"#)?,
+        ),
+        mcp.Tool.new(
+            "method_search",
+            "Search verified operational methods/runbooks by FTS5 query and scope.",
+            mcp.Schema.parse(r#"{"type":"object","properties":{"query":{"type":"string"},"scope_key":{"type":"string"},"limit":{"type":"integer"}}}"#)?,
+        ),
+        mcp.Tool.new(
+            "method_get",
+            "Fetch full steps, preconditions, verify command, and pass/fail counters for a method slug.",
+            mcp.Schema.parse(r#"{"type":"object","properties":{"slug":{"type":"string"}},"required":["slug"]}"#)?,
+        ),
+        mcp.Tool.new(
+            "method_put",
+            "Create or update a reusable method/runbook (appended to methods.jsonl and indexed in bsqlite FTS5).",
+            mcp.Schema.parse(r#"{"type":"object","properties":{"slug":{"type":"string"},"summary":{"type":"string"},"steps_md":{"type":"string"},"scope_key":{"type":"string"},"preconditions":{"type":"string"},"verify_cmd":{"type":"string"}},"required":["slug","summary","steps_md"]}"#)?,
+        ),
+        mcp.Tool.new(
+            "method_record_run",
+            "Record a pass/fail execution for a method to track reliability over time.",
+            mcp.Schema.parse(r#"{"type":"object","properties":{"slug":{"type":"string"},"exit_code":{"type":"integer"},"notes":{"type":"string"},"rex_block_id":{"type":"string"}},"required":["slug"]}"#)?,
+        ),
+        mcp.Tool.new(
+            "skill_search",
+            "Lazy FTS5 search over indexed SKILL.md files (returns metadata and SHA-256 without dumping full skill bodies).",
+            mcp.Schema.parse(r#"{"type":"object","properties":{"query":{"type":"string"},"limit":{"type":"integer"}}}"#)?,
+        ),
+        mcp.Tool.new(
+            "skill_get",
+            "Read a full SKILL.md directly from disk and verify its SHA-256 against the index.",
+            mcp.Schema.parse(r#"{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}"#)?,
+        ),
+        mcp.Tool.new(
+            "rex_context",
+            "Return live Rex terminal blocks (pwd, foreground process, last exit code, program status) and recent Rex events.",
+            mcp.Schema.parse(r#"{"type":"object","properties":{"session_id":{"type":"string"},"pwd_prefix":{"type":"string"},"limit":{"type":"integer"}}}"#)?,
+        ),
+        mcp.Tool.new(
+            "session_search",
+            "FTS5 search across all indexed past agent sessions & turns, with optional project and min_frustration filters.",
+            mcp.Schema.parse(r#"{"type":"object","properties":{"query":{"type":"string"},"project":{"type":"string"},"min_frustration":{"type":"number"},"limit":{"type":"integer"}}}"#)?,
+        ),
+        mcp.Tool.new(
+            "session_frustrations",
+            "Return frustration & friction analytics across all past agent sessions: top triggers, error-prone tools, project/model breakdown, and hottest frustrated turns.",
+            mcp.Schema.parse(r#"{"type":"object","properties":{"limit":{"type":"integer"}}}"#)?,
+        ),
+        mcp.Tool.new(
+            "session_trace",
+            "Inspect full turn-by-turn trace, tool calls, errors, and frustration scores for a specific past session id.",
+            mcp.Schema.parse(r#"{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}"#)?,
+        ),
+    ]
+    mcp.Catalog.new(mcp.Catalog.Spec {
+        tools: move tools,
+        resources: .Dynamic,
+    })?
+}
+
+pub fn new_mcp_session() -> mcp.Session fails { mcp.Error } {
+    let catalog = build_mcp_catalog()?
+    mcp.Session.new(mcp.Session.Config.new("bloodtest", "0.1.0"), move catalog)?
+}
+
+pub fn handle_mcp_event(
+    mut store: Store,
+    mut sessions: SessionStore,
+    mut session: mcp.Session,
+    move event: mcp.Event,
+) needs { std.sys.Fs, std.sys.Clock } {
+    match move event {
+        .CallTool { call } => {
+            let result = dispatch_tool(mut store, mut sessions, call)
+            let _ = session.reply_tool(call.id, move result)
+        }
+        .ListResources { request } => {
+            let items: Vec<mcp.Resource> = [
+                mcp.Resource {
+                    uri: "memory://brief",
+                    name: "memory-brief",
+                    description: .Some("Compact session brief of recent memories, methods, skills, and Rex panes"),
+                    mime_type: .Some("text/markdown"),
+                },
+                mcp.Resource {
+                    uri: "rex://context",
+                    name: "rex-context",
+                    description: .Some("Live Rex terminal blocks and recent events"),
+                    mime_type: .Some("application/json"),
+                },
+            ]
+            if (try store.search_skills("", 100)) is .Ok(skills) {
+                for i in 0..skills.len() {
+                    let sk = skills[i]
+                    items.push(mcp.Resource {
+                        uri: sk.uri.clone(),
+                        name: sk.name.clone(),
+                        description: .Some(sk.description.clone()),
+                        mime_type: .Some("text/markdown"),
+                        size: .Some(sk.size_bytes.to_u64()),
+                    })
+                }
+            }
+            let _ = session.reply_resources(request.id, mcp.Page { items: move items })
+        }
+        .ReadResource { request } => {
+            let uri = request.uri.clone()
+            if uri == "memory://brief" {
+                match try store.brief("", "", "", 5) {
+                    .Ok(b) => {
+                        let _ = session.reply_resource_contents(
+                            request.id,
+                            [mcp.Resource.Contents.Text { uri: move uri, mime_type: .Some("text/markdown"), text: b.markdown }],
+                        )
+                    }
+                    .Err(e) => {
+                        let _ = session.reply_error(request.id, mcp.resource_not_found(e.message))
+                    }
+                }
+                return
+            }
+            if uri == "rex://context" {
+                match try store.rex_context("", "", 20) {
+                    .Ok(ctx) => {
+                        let _ = session.reply_resource_contents(
+                            request.id,
+                            [mcp.Resource.Contents.Text { uri: move uri, mime_type: .Some("application/json"), text: std.json.encode(ctx) }],
+                        )
+                    }
+                    .Err(e) => {
+                        let _ = session.reply_error(request.id, mcp.resource_not_found(e.message))
+                    }
+                }
+                return
+            }
+            if uri.starts_with("skill://") {
+                let name = uri[8..]
+                match try store.get_skill(name) {
+                    .Ok(.Some(sk)) => {
+                        let _ = session.reply_resource_contents(
+                            request.id,
+                            [mcp.Resource.Contents.Text { uri: move uri, mime_type: .Some("text/markdown"), text: sk.body }],
+                        )
+                        return
+                    }
+                    _ => ()
+                }
+            }
+            if uri.starts_with("memory://") {
+                let id = uri[9..]
+                match try store.get_memory(id) {
+                    .Ok(.Some(m)) => {
+                        let _ = session.reply_resource_contents(
+                            request.id,
+                            [mcp.Resource.Contents.Text { uri: move uri, mime_type: .Some("application/json"), text: std.json.encode(m) }],
+                        )
+                        return
+                    }
+                    _ => ()
+                }
+            }
+            if uri.starts_with("method://") {
+                let slug = uri[9..]
+                match try store.get_method(slug) {
+                    .Ok(.Some(m)) => {
+                        let _ = session.reply_resource_contents(
+                            request.id,
+                            [mcp.Resource.Contents.Text { uri: move uri, mime_type: .Some("application/json"), text: std.json.encode(m) }],
+                        )
+                        return
+                    }
+                    _ => ()
+                }
+            }
+            let _ = session.reply_error(request.id, mcp.resource_not_found(uri))
+        }
+        _ => ()
+    }
+}
+
+priv fn dispatch_tool(mut store: Store, mut sessions: SessionStore, call: mcp.Tool.Call) -> mcp.Tool.Result needs { std.sys.Fs, std.sys.Clock } {
+    match call.name {
+        "memory_brief" => {
+            let args = call.decode<BriefArgs>() catch { e => return mcp.Tool.Result.error("bad args: ${std.text.show(e)}") }
+            match try store.brief(args.scope_key, args.query, args.session_id, args.max_items) {
+                .Ok(b) => mcp.Tool.Result.text(b.markdown)
+                .Err(e) => mcp.Tool.Result.error(e.message)
+            }
+        }
+        "memory_search" => {
+            let args = call.decode<SearchMemArgs>() catch { e => return mcp.Tool.Result.error("bad args: ${std.text.show(e)}") }
+            match try store.search_memories(args.query, args.scope_key, args.kind, args.limit) {
+                .Ok(rows) => mcp.Tool.Result.text(std.json.encode(rows))
+                .Err(e) => mcp.Tool.Result.error(e.message)
+            }
+        }
+        "memory_get" => {
+            let args = call.decode<IdArgs>() catch { e => return mcp.Tool.Result.error("bad args: ${std.text.show(e)}") }
+            match try store.get_memory(args.id) {
+                .Ok(.Some(m)) => mcp.Tool.Result.text(std.json.encode(m))
+                .Ok(.None) => mcp.Tool.Result.error("memory not found: ${args.id}")
+                .Err(e) => mcp.Tool.Result.error(e.message)
+            }
+        }
+        "memory_put" => {
+            let args = call.decode<MemoryInput>() catch { e => return mcp.Tool.Result.error("bad args: ${std.text.show(e)}") }
+            match try store.put_memory(args) {
+                .Ok(m) => mcp.Tool.Result.text(std.json.encode(m))
+                .Err(e) => mcp.Tool.Result.error(e.message)
+            }
+        }
+        "method_search" => {
+            let args = call.decode<MethodSearchArgs>() catch { e => return mcp.Tool.Result.error("bad args: ${std.text.show(e)}") }
+            match try store.search_methods(args.query, args.scope_key, args.limit) {
+                .Ok(rows) => mcp.Tool.Result.text(std.json.encode(rows))
+                .Err(e) => mcp.Tool.Result.error(e.message)
+            }
+        }
+        "method_get" => {
+            let args = call.decode<SlugArgs>() catch { e => return mcp.Tool.Result.error("bad args: ${std.text.show(e)}") }
+            match try store.get_method(args.slug) {
+                .Ok(.Some(m)) => mcp.Tool.Result.text(std.json.encode(m))
+                .Ok(.None) => mcp.Tool.Result.error("method not found: ${args.slug}")
+                .Err(e) => mcp.Tool.Result.error(e.message)
+            }
+        }
+        "method_put" => {
+            let args = call.decode<MethodInput>() catch { e => return mcp.Tool.Result.error("bad args: ${std.text.show(e)}") }
+            match try store.put_method(args) {
+                .Ok(m) => mcp.Tool.Result.text(std.json.encode(m))
+                .Err(e) => mcp.Tool.Result.error(e.message)
+            }
+        }
+        "method_record_run" => {
+            let args = call.decode<MethodRunArgs>() catch { e => return mcp.Tool.Result.error("bad args: ${std.text.show(e)}") }
+            match try store.record_method_run(args.slug, args.exit_code, args.notes, args.rex_block_id) {
+                .Ok(r) => mcp.Tool.Result.text(std.json.encode(r))
+                .Err(e) => mcp.Tool.Result.error(e.message)
+            }
+        }
+        "skill_search" => {
+            let args = call.decode<SkillSearchArgs>() catch { e => return mcp.Tool.Result.error("bad args: ${std.text.show(e)}") }
+            match try store.search_skills(args.query, args.limit) {
+                .Ok(rows) => mcp.Tool.Result.text(std.json.encode(rows))
+                .Err(e) => mcp.Tool.Result.error(e.message)
+            }
+        }
+        "skill_get" => {
+            let args = call.decode<NameArgs>() catch { e => return mcp.Tool.Result.error("bad args: ${std.text.show(e)}") }
+            match try store.get_skill(args.name) {
+                .Ok(.Some(sk)) => mcp.Tool.Result.text(std.json.encode(sk))
+                .Ok(.None) => mcp.Tool.Result.error("skill not found: ${args.name}")
+                .Err(e) => mcp.Tool.Result.error(e.message)
+            }
+        }
+        "rex_context" => {
+            let args = call.decode<RexContextArgs>() catch { e => return mcp.Tool.Result.error("bad args: ${std.text.show(e)}") }
+            match try store.rex_context(args.session_id, args.pwd_prefix, args.limit) {
+                .Ok(ctx) => mcp.Tool.Result.text(std.json.encode(ctx))
+                .Err(e) => mcp.Tool.Result.error(e.message)
+            }
+        }
+        "session_search" => {
+            let args = call.decode<SessionSearchArgs>() catch { e => return mcp.Tool.Result.error("bad args: ${std.text.show(e)}") }
+            match try sessions.search_turns(args.query, args.project, args.min_frustration, args.limit) {
+                .Ok(hits) => mcp.Tool.Result.text(std.json.encode(hits))
+                .Err(e) => mcp.Tool.Result.error(e.message)
+            }
+        }
+        "session_frustrations" => {
+            let args = call.decode<SessionFrustArgs>() catch { e => return mcp.Tool.Result.error("bad args: ${std.text.show(e)}") }
+            match try sessions.frustration_insights(args.limit) {
+                .Ok(ins) => mcp.Tool.Result.text(std.json.encode(ins))
+                .Err(e) => mcp.Tool.Result.error(e.message)
+            }
+        }
+        "session_trace" => {
+            let args = call.decode<IdArgs>() catch { e => return mcp.Tool.Result.error("bad args: ${std.text.show(e)}") }
+            match try sessions.get_session_detail(args.id) {
+                .Ok(.Some(det)) => mcp.Tool.Result.text(std.json.encode(det))
+                .Ok(.None) => mcp.Tool.Result.error("session not found: ${args.id}")
+                .Err(e) => mcp.Tool.Result.error(e.message)
+            }
+        }
+        _ => mcp.Tool.Result.error("unknown tool: ${call.name}")
+    }
+}
+
+pub fn run_mcp_stdio(mut store: Store, mut sessions: SessionStore) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    let session = new_mcp_session() catch {
+        e => {
+            std.sys.Stdio.eprintln("bloodtest mcp init failed: ${e.message}")
+            return 1
+        }
+    }
+    let runner = mcp.stdio.Runner.new()
+    loop {
+        let step = runner.next(mut session) catch {
+            e => {
+                std.sys.Stdio.eprintln("bloodtest mcp stdio error: ${e.message}")
+                return 1
+            }
+        }
+        match move step {
+            .Some(event) => handle_mcp_event(mut store, mut sessions, mut session, move event)
+            .None => break
+        }
+    }
+    let _ = try runner.flush(mut session)
+    0
+}

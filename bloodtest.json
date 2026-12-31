@@ -1,0 +1,25 @@
+{
+  "data_dir": "~/.bloodtest",
+  "port": 7337,
+  "watch_poll_ms": 1500,
+  "session_roots": [
+    { "path": "~/.omp/agent/sessions", "harness": "omp" },
+    { "path": "~/.claude/projects", "harness": "claude" },
+    { "path": "~/.codex/sessions", "harness": "codex" }
+  ],
+  "skill_dirs": [
+    { "path": "~/.agents/skills", "origin": "user" }
+  ],
+  "frustration": {
+    "medium_threshold": 0.45,
+    "high_threshold": 0.70,
+    "critical_threshold": 0.85,
+    "active_window_secs": 180,
+    "ignore_subagent_turn0": true
+  },
+  "widget": {
+    "auto_sync": true,
+    "output_path": "~/.config/bloodtest/widget.json",
+    "refresh_seconds": 15
+  }
+}

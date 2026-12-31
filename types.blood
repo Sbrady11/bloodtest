@@ -1,0 +1,256 @@
+namespace bloodtest
+
+@derive(std.Json, Eq, Show)
+pub struct Memory {
+    pub id: str
+    pub scope: str
+    pub scope_key: str
+    pub kind: str
+    pub title: str
+    pub body: str
+    pub tags: Vec<str>
+    pub confidence: f64
+    @std.Json(omit_empty: true)
+    pub supersedes_id: Option<str> = .None
+    pub expires_at: i64 = 0
+    pub created_at: i64
+    pub source: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct MemorySummary {
+    pub id: str
+    pub scope: str
+    pub scope_key: str
+    pub kind: str
+    pub title: str
+    pub snippet: str
+    pub tags: Vec<str>
+    pub confidence: f64
+    pub created_at: i64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct MemoryInput {
+    pub scope: str = "repo"
+    pub scope_key: str = ""
+    pub kind: str = "fact"
+    pub title: str
+    pub body: str
+    pub tags: Vec<str> = []
+    pub confidence: f64 = 0.9
+    @std.Json(omit_empty: true)
+    pub supersedes_id: Option<str> = .None
+    pub ttl_secs: i64 = 0
+    pub source: str = "agent"
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Method {
+    pub id: str
+    pub slug: str
+    pub scope_key: str
+    pub summary: str
+    pub preconditions: str
+    pub steps_md: str
+    pub verify_cmd: str
+    pub last_verified_at: i64
+    pub pass_count: i64
+    pub fail_count: i64
+    pub created_at: i64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct MethodSummary {
+    pub id: str
+    pub slug: str
+    pub scope_key: str
+    pub summary: str
+    pub verify_cmd: str
+    pub pass_count: i64
+    pub fail_count: i64
+    pub last_verified_at: i64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct MethodInput {
+    pub slug: str
+    pub scope_key: str = ""
+    pub summary: str
+    pub preconditions: str = ""
+    pub steps_md: str
+    pub verify_cmd: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct MethodRun {
+    pub method_id: str
+    pub slug: str
+    pub exit_code: i64
+    pub notes: str
+    pub rex_block_id: str
+    pub ran_at: i64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SkillSummary {
+    pub name: str
+    pub origin: str
+    pub uri: str
+    pub description: str
+    pub path: str
+    pub sha256: str
+    pub size_bytes: i64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SkillFull {
+    pub name: str
+    pub origin: str
+    pub uri: str
+    pub description: str
+    pub path: str
+    pub sha256: str
+    pub disk_sha256: str
+    pub verified: bool
+    pub size_bytes: i64
+    pub body: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct IndexReport {
+    pub dirs_scanned: u64
+    pub skills_total: u64
+    pub skills_updated: u64
+    pub skills_unchanged: u64
+    pub total_bytes: u64
+    pub elapsed_us: u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RebuildReport {
+    pub memories_replayed: u64
+    pub methods_replayed: u64
+    pub method_runs_replayed: u64
+    pub elapsed_us: u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RexBlock {
+    pub block_id: str
+    pub session_id: str
+    pub label: str
+    pub pwd: str
+    pub foreground: str
+    pub program_status: str
+    pub last_exit: i64
+    pub ports_json: str
+    pub updated_at: i64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RexEvent {
+    pub session_id: str
+    pub block_id: str
+    pub event_type: str
+    pub detail: str
+    pub exit_code: i64
+    pub created_at: i64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct RexContext {
+    pub blocks: Vec<RexBlock>
+    pub recent_events: Vec<RexEvent>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BriefResult {
+    pub scope_key: str
+    pub memories: Vec<MemorySummary>
+    pub methods: Vec<MethodSummary>
+    pub skills: Vec<SkillSummary>
+    pub rex: RexContext
+    pub markdown: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct UnifiedSearchResult {
+    pub query: str
+    pub memories: Vec<MemorySummary>
+    pub methods: Vec<MethodSummary>
+    pub skills: Vec<SkillSummary>
+    pub elapsed_us: u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct StoreStats {
+    pub data_dir: str
+    pub memories_count: i64
+    pub methods_count: i64
+    pub method_runs_count: i64
+    pub skills_count: i64
+    pub skills_total_bytes: i64
+    pub rex_blocks_count: i64
+    pub rex_events_count: i64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BenchReport {
+    pub skills_indexed: u64
+    pub memories_seeded: u64
+    pub naive_prompt_bytes: u64
+    pub naive_est_tokens: u64
+    pub brief_bytes: u64
+    pub brief_est_tokens: u64
+    pub context_reduction_pct: f64
+    pub cold_disk_scan_us: u64
+    pub fts5_search_avg_us: u64
+    pub fts5_search_p95_us: u64
+    pub fts5_speedup_x: f64
+    pub ledger_rebuild_us: u64
+}
+
+// Authoritative JSONL ledger records (append-only)
+@derive(std.Json, Eq, Show)
+pub struct MemoryLedgerRow {
+    pub op: str
+    pub id: str
+    pub scope: str = ""
+    pub scope_key: str = ""
+    pub kind: str = ""
+    pub title: str = ""
+    pub body: str = ""
+    pub tags: Vec<str> = []
+    pub confidence: f64 = 0.9
+    @std.Json(omit_empty: true)
+    pub supersedes_id: Option<str> = .None
+    pub expires_at: i64 = 0
+    pub created_at: i64 = 0
+    pub source: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct MethodLedgerRow {
+    pub op: str
+    pub id: str = ""
+    pub slug: str = ""
+    pub scope_key: str = ""
+    pub summary: str = ""
+    pub preconditions: str = ""
+    pub steps_md: str = ""
+    pub verify_cmd: str = ""
+    pub exit_code: i64 = 0
+    pub notes: str = ""
+    pub rex_block_id: str = ""
+    pub ts: i64 = 0
+}
+
+@derive(Eq, Show)
+pub struct MemError {
+    pub message: str
+}
+
+pub fn mem_err(move msg: str) -> MemError {
+    MemError { message: move msg }
+}

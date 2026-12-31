@@ -1,0 +1,933 @@
+namespace bloodtest
+
+@derive(std.Json, Eq, Show)
+pub struct SessionSummary {
+    pub session_id: str
+    pub harness: str
+    pub path: str
+    pub project: str
+    pub cwd: str
+    pub title: str
+    pub model: str
+    pub is_subagent: bool
+    pub started_at: str
+    pub updated_at: str
+    pub file_size: i64
+    pub turns_count: i64
+    pub events_count: i64
+    pub tool_calls: i64
+    pub tool_errors: i64
+    pub api_errors: i64
+    pub rule_violations: i64
+    pub total_tokens: i64
+    pub total_cost_usd: f64
+    pub max_frustration: f64
+    pub avg_frustration: f64
+    pub max_user_frustration: f64
+    pub max_trace_friction: f64
+    pub frustrated_turns: i64
+    pub severity: str
+    pub top_triggers: Vec<str>
+    pub first_user_msg: str
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SessionTurn {
+    pub session_id: str
+    pub turn_idx: i64
+    pub timestamp: str
+    pub user_text: str
+    pub assistant_text: str
+    pub thinking_preview: str
+    pub model: str
+    pub tool_calls: i64
+    pub tool_errors: i64
+    pub api_errors: i64
+    pub rule_violations: i64
+    pub duration_ms: i64
+    pub tokens_in: i64
+    pub tokens_out: i64
+    pub cost_usd: f64
+    pub user_frustration: f64
+    pub trace_friction: f64
+    pub frustration_score: f64
+    pub severity: str
+    pub triggers: Vec<str>
+    pub user_byte_offset: i64
+    pub user_byte_len: i64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TraceEvent {
+    pub session_id: str
+    pub seq: i64
+    pub turn_idx: i64
+    pub kind: str
+    pub role: str
+    pub tool_name: str
+    pub intent: str
+    pub is_error: bool
+    pub preview: str
+    pub timestamp: str
+    pub duration_ms: i64
+    pub byte_offset: i64
+    pub byte_len: i64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SessionDetail {
+    pub session: SessionSummary
+    pub turns: Vec<SessionTurn>
+    pub events: Vec<TraceEvent>
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TurnSearchHit {
+    pub session_id: str
+    pub title: str
+    pub project: str
+    pub model: str
+    pub turn_idx: i64
+    pub timestamp: str
+    pub user_snippet: str
+    pub assistant_snippet: str
+    pub frustration_score: f64
+    pub severity: str
+    pub triggers: Vec<str>
+    pub tool_errors: i64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SessionIndexReport {
+    pub files_scanned: u64
+    pub files_indexed: u64
+    pub files_skipped: u64
+    pub total_bytes: u64
+    pub parsed_bytes: u64
+    pub total_turns: u64
+    pub total_events: u64
+    pub frustrated_sessions: u64
+    pub frustrated_turns: u64
+    pub parse_us: u64
+    pub db_us: u64
+    pub total_us: u64
+    pub parse_mb_per_sec: f64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct TriggerStat {
+    pub trigger: str
+    pub count: i64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ToolErrorStat {
+    pub tool_name: str
+    pub total_calls: i64
+    pub error_calls: i64
+    pub error_rate_pct: f64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct GroupFrustrationStat {
+    pub name: str
+    pub sessions: i64
+    pub frustrated_sessions: i64
+    pub avg_max_frustration: f64
+    pub total_tool_errors: i64
+    pub total_cost_usd: f64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct FrustrationInsights {
+    pub total_sessions: i64
+    pub total_turns: i64
+    pub total_bytes: i64
+    pub total_cost_usd: f64
+    pub total_tool_calls: i64
+    pub total_tool_errors: i64
+    pub frustrated_sessions: i64
+    pub high_frustration_sessions: i64
+    pub silent_thrash_sessions: i64
+    pub top_triggers: Vec<TriggerStat>
+    pub tool_errors: Vec<ToolErrorStat>
+    pub by_project: Vec<GroupFrustrationStat>
+    pub by_model: Vec<GroupFrustrationStat>
+    pub hottest_turns: Vec<TurnSearchHit>
+}
+
+pub struct ParsedSession {
+    pub summary: SessionSummary
+    pub turns: Vec<SessionTurn>
+    pub events: Vec<TraceEvent>
+    pub file_mtime_ns: i64
+}
+
+// Fast zero-allocation byte comparison against ASCII literal
+priv fn raw_eq(raw: [u8], lit: str) -> bool {
+    if raw.len() != lit.len() { return false }
+    for i in 0..raw.len() {
+        if raw[i] != lit.byte(i) { return false }
+    }
+    true
+}
+
+priv fn truncate_str(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes { return s.clone() }
+    // Back off to a valid UTF-8 char boundary (max 3 bytes)
+    let cut = max_bytes
+    while cut > 0 && (s.byte(cut) & 0xC0) == 0x80 {
+        cut -= 1
+    }
+    "${s[0..cut]}..."
+}
+
+priv fn compact_preview(s: str, max_bytes: u64) -> str {
+    let clean = s.replace("\r\n", " ").replace("\n", " ").trim().clone()
+    truncate_str(clean, max_bytes)
+}
+
+priv fn project_from_cwd(cwd: str, fallback_path: str) -> str {
+    let clean = cwd.trim().clone()
+    if !clean.is_empty() {
+        let stripped = if clean.ends_with("/") && clean.len() > 1 {
+            clean[0..(clean.len() - 1)].clone()
+        } else {
+            clean
+        }
+        let parts = stripped.split("/")
+        if !parts.is_empty() {
+            let last = parts[parts.len() - 1]
+            if !last.is_empty() { return last.clone() }
+        }
+        return stripped
+    }
+    // Fallback to parent directory name of the session file
+    let parts = fallback_path.split("/")
+    if parts.len() >= 2 {
+        return parts[parts.len() - 2].clone()
+    }
+    "unknown"
+}
+
+priv fn session_id_from_path(path: str) -> str {
+    let parts = path.split("/")
+    let base = if parts.is_empty() { path.clone() } else { parts[parts.len() - 1].clone() }
+    let no_ext = if base.ends_with(".jsonl") { base[0..(base.len() - 6)].clone() } else { base }
+    if is_subagent_path(path) && parts.len() >= 2 {
+        let parent = parts[parts.len() - 2]
+        let p_id = if (try parent.find("_")) is .Ok(pi) { parent[(pi + 1)..].clone() } else { parent.clone() }
+        return "${p_id}/${no_ext}"
+    }
+    if (try no_ext.find("_")) is .Ok(idx) {
+        let after = no_ext[(idx + 1)..].clone()
+        if after.len() >= 8 { return after }
+    }
+    no_ext
+}
+
+priv fn is_subagent_path(path: str) -> bool {
+    // Subagent OMP traces live inside `<session_dir>/<timestamp_uuid>/<AgentName>.jsonl`
+    let parts = path.split("/")
+    if parts.len() < 3 { return false }
+    let parent = parts[parts.len() - 2]
+    parent.contains("T") && parent.contains("_")
+}
+
+/// Mutable accumulator for the active turn while streaming through a JSONL file.
+struct TurnAcc {
+    pub turn_idx: i64
+    pub timestamp: str
+    pub user_text: str
+    pub assistant_buf: std.bytes.Bytes
+    pub thinking_preview: str
+    pub model: str
+    pub tool_calls: u64
+    pub tool_errors: u64
+    pub err_streak: u64
+    pub max_err_streak: u64
+    pub tool_err_counts: Map<str, u64>
+    pub api_errors: u64
+    pub provider_retries: u64
+    pub rule_violations: u64
+    pub aborted: bool
+    pub duration_ms: i64
+    pub tokens_in: i64
+    pub tokens_out: i64
+    pub cost_usd: f64
+    pub user_byte_offset: i64
+    pub user_byte_len: i64
+}
+
+priv fn new_turn_acc(idx: i64, ts: str, user_txt: str, model: str, off: i64, len: i64) -> TurnAcc {
+    TurnAcc {
+        turn_idx: idx,
+        timestamp: ts.clone(),
+        user_text: user_txt.clone(),
+        assistant_buf: std.bytes.Bytes.new(),
+        thinking_preview: "".clone(),
+        model: model.clone(),
+        tool_calls: 0,
+        tool_errors: 0,
+        err_streak: 0,
+        max_err_streak: 0,
+        tool_err_counts: Map.new<str, u64>(),
+        api_errors: 0,
+        provider_retries: 0,
+        rule_violations: 0,
+        aborted: false,
+        duration_ms: 0,
+        tokens_in: 0,
+        tokens_out: 0,
+        cost_usd: 0.0,
+        user_byte_offset: off,
+        user_byte_len: len,
+    }
+}
+
+priv fn finalize_turn(
+    session_id: str,
+    acc: TurnAcc,
+    prev_turn_errors: u64,
+    is_subagent: bool,
+) -> SessionTurn {
+    let worst_tool = "".clone()
+    let worst_cnt: u64 = 0
+    let entries = acc.tool_err_counts.entries()
+    for i in 0..entries.len() {
+        let (k, v) = entries[i]
+        if v > worst_cnt {
+            worst_cnt = v
+            worst_tool = k.clone()
+        }
+    }
+
+    // Subagent turn #0 is a harness-generated task prompt, not human frustration
+    let empty_trigs: Vec<str> = []
+    let (u_score, u_trigs) = if is_subagent && acc.turn_idx == 0 {
+        (0.0f64, move empty_trigs)
+    } else {
+        score_user_message(acc.user_text, prev_turn_errors, acc.turn_idx.to_u64())
+    }
+    let (t_score, t_trigs) = score_trace_friction(
+        acc.tool_calls,
+        acc.tool_errors,
+        acc.max_err_streak,
+        worst_cnt,
+        worst_tool,
+        acc.api_errors,
+        acc.provider_retries,
+        acc.rule_violations,
+        acc.aborted,
+    )
+    let combined = combine_frustration(u_score, u_trigs, t_score, t_trigs)
+    let asst_raw = acc.assistant_buf.to_str() catch { _ => "" }
+    let asst_trimmed = truncate_str(asst_raw.trim().clone(), 4000)
+
+    SessionTurn {
+        session_id: session_id.clone(),
+        turn_idx: acc.turn_idx,
+        timestamp: acc.timestamp.clone(),
+        user_text: truncate_str(acc.user_text, 4000),
+        assistant_text: move asst_trimmed,
+        thinking_preview: acc.thinking_preview.clone(),
+        model: acc.model.clone(),
+        tool_calls: acc.tool_calls.to_i64(),
+        tool_errors: acc.tool_errors.to_i64(),
+        api_errors: acc.api_errors.to_i64(),
+        rule_violations: acc.rule_violations.to_i64(),
+        duration_ms: acc.duration_ms,
+        tokens_in: acc.tokens_in,
+        tokens_out: acc.tokens_out,
+        cost_usd: acc.cost_usd,
+        user_frustration: combined.user_score,
+        trace_friction: combined.trace_score,
+        frustration_score: combined.score,
+        severity: combined.severity,
+        triggers: combined.triggers,
+        user_byte_offset: acc.user_byte_offset,
+        user_byte_len: acc.user_byte_len,
+    }
+}
+
+priv fn extract_text_from_content(c: std.json.Cursor, max_bytes: u64) -> str {
+    let kind = c.kind() catch { _ => return "" }
+    if kind == .Str {
+        let s = c.as_str() catch { _ => "" }
+        return truncate_str(s, max_bytes)
+    }
+    if kind != .Array { return "" }
+    let out = std.bytes.Bytes.new()
+    let arr = c
+    loop {
+        let elem_opt = arr.next_elem() catch { _ => break }
+        let .Some(elem) = elem_opt else { break }
+        if out.len() >= max_bytes { break }
+        let ctype = (elem.opt_str_raw("type") catch { _ => .None })
+        if ctype is .Some(ct) {
+            if raw_eq(ct, "text") || raw_eq(ct, "input_text") || raw_eq(ct, "output_text") {
+                if (elem.opt_str("text") catch { _ => .None }) is .Some(txt) {
+                    if !out.is_empty() { out.push_byte('\n') }
+                    out.push_str(truncate_str(txt, max_bytes - out.len()))
+                }
+            }
+        }
+    }
+    out.to_str() catch { _ => "" }
+}
+
+/// Parses a single JSONL session file from raw bytes using Blood's zero-copy `std.json.Cursor`.
+/// Supports OMP (v3), Claude Code, and Codex JSONL formats.
+pub fn join_str_vec(xs: [str], sep: str) -> str {
+    let b = std.bytes.Bytes.new()
+    for i in 0..xs.len() {
+        if i > 0 { b.push_str(sep) }
+        b.push_str(xs[i])
+    }
+    b.to_str() catch { _ => "" }
+}
+
+pub fn parse_session_bytes(
+    path: str,
+    harness_hint: str,
+    bytes: [u8],
+    mtime_ns: i64,
+) -> ParsedSession {
+    let session_id = session_id_from_path(path)
+    let harness = harness_hint.clone()
+    let cwd = "".clone()
+    let title = "".clone()
+    let current_model = "".clone()
+    let started_at = "".clone()
+    let updated_at = "".clone()
+    let is_sub = is_subagent_path(path)
+
+    let turns: Vec<SessionTurn> = []
+    let events: Vec<TraceEvent> = []
+    let has_turn = false
+    let cur_turn = new_turn_acc(0, "".clone(), "".clone(), "".clone(), 0, 0)
+    let prev_turn_errors: u64 = 0
+    let event_seq: i64 = 0
+    let next_turn_idx: i64 = 0
+
+    let total_tool_calls: i64 = 0
+    let total_tool_errors: i64 = 0
+    let total_api_errors: i64 = 0
+    let total_rule_violations: i64 = 0
+    let total_tokens: i64 = 0
+    let total_cost: f64 = 0.0
+
+    let n = bytes.len()
+    let pos: u64 = 0
+    while pos < n {
+        let line_start = pos
+        while pos < n && bytes[pos] != '\n' {
+            pos += 1
+        }
+        let line_end = pos
+        if pos < n && bytes[pos] == '\n' {
+            pos += 1
+        }
+        if line_end > line_start && bytes[line_end - 1] == '\r' {
+            line_end -= 1
+        }
+        let line_len = line_end - line_start
+        if line_len < 2 || bytes[line_start] != '{' {
+            continue
+        }
+
+        let line = bytes[line_start..line_end]
+        let root = std.json.Cursor.new(line)
+        let type_opt = root.opt_str_raw("type") catch { _ => .None }
+        let .Some(rtype) = type_opt else { continue }
+
+        // Fast-path skip high-volume boilerplate records in nanoseconds
+        if raw_eq(rtype, "custom") || raw_eq(rtype, "custom_message") || raw_eq(rtype, "model_usage")
+            || raw_eq(rtype, "credential_pin") || raw_eq(rtype, "service_tier_change")
+            || raw_eq(rtype, "thinking_level_change") || raw_eq(rtype, "progress")
+        {
+            continue
+        }
+
+        // Session header (OMP) — keep unique <parent>/<agent> id for subagent files
+        if raw_eq(rtype, "session") {
+            if !is_sub {
+                if (root.opt_str("id") catch { _ => .None }) is .Some(sid) {
+                    if !sid.is_empty() { session_id = move sid }
+                }
+            }
+            if (root.opt_str("cwd") catch { _ => .None }) is .Some(c) {
+                if !c.is_empty() { cwd = move c }
+            }
+            if (root.opt_str("timestamp") catch { _ => .None }) is .Some(ts) {
+                if started_at.is_empty() { started_at = ts.clone() }
+                updated_at = move ts
+            }
+            continue
+        }
+
+        if raw_eq(rtype, "title") || raw_eq(rtype, "title_change") {
+            if (root.opt_str("title") catch { _ => .None }) is .Some(t) {
+                let trimmed = t.trim().clone()
+                if !trimmed.is_empty() { title = move trimmed }
+            }
+            continue
+        }
+
+        if raw_eq(rtype, "model_change") {
+            if (root.opt_str("model") catch { _ => .None }) is .Some(m) {
+                if !m.is_empty() { current_model = move m }
+            }
+            continue
+        }
+
+        if raw_eq(rtype, "ttsr_injection") {
+            total_rule_violations += 1
+            let ts = (root.opt_str("timestamp") catch { _ => .None }) ?? ""
+            if has_turn {
+                cur_turn.rule_violations += 1
+            }
+            event_seq += 1
+            events.push(TraceEvent {
+                session_id: session_id.clone(),
+                seq: event_seq,
+                turn_idx: if next_turn_idx > 0 { next_turn_idx - 1 } else { 0 },
+                kind: "rule_violation",
+                role: "system",
+                tool_name: "ttsr",
+                intent: "".clone(),
+                is_error: true,
+                preview: "Rule violation injected",
+                timestamp: move ts,
+                duration_ms: 0,
+                byte_offset: line_start.to_i64(),
+                byte_len: line_len.to_i64(),
+            })
+            continue
+        }
+
+        // Main OMP / Claude message record
+        let is_msg = raw_eq(rtype, "message") || raw_eq(rtype, "user") || raw_eq(rtype, "assistant")
+        if !is_msg {
+            continue
+        }
+
+        let ts = (root.opt_str("timestamp") catch { _ => .None }) ?? ""
+        if !ts.is_empty() {
+            if started_at.is_empty() { started_at = ts.clone() }
+            updated_at = ts.clone()
+        }
+        if cwd.is_empty() {
+            if (root.opt_str("cwd") catch { _ => .None }) is .Some(c) {
+                if !c.is_empty() { cwd = move c }
+            }
+        }
+
+        let msg_cursor = match try root.opt_field("message") {
+            .Ok(.Some(mc)) => mc
+            _ => root
+        }
+        let role_raw_opt = msg_cursor.opt_str_raw("role") catch { _ => .None }
+        let role_is_user = match role_raw_opt {
+            .Some(r) => raw_eq(r, "user")
+            .None => raw_eq(rtype, "user")
+        }
+        let role_is_assistant = match role_raw_opt {
+            .Some(r) => raw_eq(r, "assistant")
+            .None => raw_eq(rtype, "assistant")
+        }
+        let role_is_tool = match role_raw_opt {
+            .Some(r) => raw_eq(r, "toolResult") || raw_eq(r, "tool")
+            .None => false
+        }
+
+        if role_is_user {
+            let user_txt = match try msg_cursor.opt_field("content") {
+                .Ok(.Some(cc)) => extract_text_from_content(cc, 4096)
+                _ => "".clone()
+            }
+            let cleaned = strip_system_tags(user_txt)
+            // Skip pure system-injected empty reminders
+            if cleaned.is_empty() {
+                continue
+            }
+            // Finalize previous turn
+            if has_turn {
+                let pe = cur_turn.tool_errors
+                turns.push(finalize_turn(session_id, cur_turn, prev_turn_errors, is_sub))
+                prev_turn_errors = pe
+            }
+            let tidx = next_turn_idx
+            next_turn_idx += 1
+            cur_turn = new_turn_acc(tidx, ts.clone(), cleaned.clone(), current_model.clone(), line_start.to_i64(), line_len.to_i64())
+            has_turn = true
+
+            event_seq += 1
+            events.push(TraceEvent {
+                session_id: session_id.clone(),
+                seq: event_seq,
+                turn_idx: tidx,
+                kind: "user",
+                role: "user",
+                tool_name: "".clone(),
+                intent: "".clone(),
+                is_error: false,
+                preview: compact_preview(cleaned, 360),
+                timestamp: move ts,
+                duration_ms: 0,
+                byte_offset: line_start.to_i64(),
+                byte_len: line_len.to_i64(),
+            })
+            continue
+        }
+
+        if role_is_assistant {
+            if (msg_cursor.opt_str("model") catch { _ => .None }) is .Some(m) {
+                if !m.is_empty() { current_model = move m }
+            }
+            let dur_ms = (msg_cursor.opt_f64("duration") catch { _ => .None }) ?? 0.0
+            let retries = (msg_cursor.opt_u64("providerRetries") catch { _ => .None }) ?? 0u64
+            let stop_reason = (msg_cursor.opt_str("stopReason") catch { _ => .None }) ?? ""
+            let err_msg = (msg_cursor.opt_str("errorMessage") catch { _ => .None }) ?? ""
+
+            let tok_in: i64 = 0
+            let tok_out: i64 = 0
+            let tok_tot: i64 = 0
+            let cost: f64 = 0.0
+            if (msg_cursor.opt_field("usage") catch { _ => .None }) is .Some(uc) {
+                tok_in = (uc.opt_i64("input") catch { _ => .None }) ?? 0
+                tok_out = (uc.opt_i64("output") catch { _ => .None }) ?? 0
+                tok_tot = (uc.opt_i64("totalTokens") catch { _ => .None }) ?? (tok_in + tok_out)
+                if (uc.opt_field("cost") catch { _ => .None }) is .Some(cc) {
+                    cost = (cc.opt_f64("total") catch { _ => .None }) ?? 0.0
+                }
+            }
+            total_tokens += tok_tot
+            total_cost += cost
+
+            if !has_turn {
+                let tidx = next_turn_idx
+                next_turn_idx += 1
+                cur_turn = new_turn_acc(tidx, ts.clone(), "(subagent / autonomous start)", current_model.clone(), line_start.to_i64(), line_len.to_i64())
+                has_turn = true
+            }
+
+            let cur_tidx = if next_turn_idx > 0 { next_turn_idx - 1 } else { 0 }
+
+            if !current_model.is_empty() { cur_turn.model = current_model.clone() }
+            cur_turn.duration_ms += dur_ms.to_i64()
+            cur_turn.tokens_in += tok_in
+            cur_turn.tokens_out += tok_out
+            cur_turn.cost_usd += cost
+            cur_turn.provider_retries += retries
+            if !err_msg.is_empty() || stop_reason == "error" {
+                cur_turn.api_errors += 1
+                total_api_errors += 1
+            }
+            if stop_reason == "aborted" {
+                cur_turn.aborted = true
+            }
+
+            if !err_msg.is_empty() {
+                event_seq += 1
+                events.push(TraceEvent {
+                    session_id: session_id.clone(),
+                    seq: event_seq,
+                    turn_idx: cur_tidx,
+                    kind: "error",
+                    role: "assistant",
+                    tool_name: "provider",
+                    intent: stop_reason.clone(),
+                    is_error: true,
+                    preview: compact_preview(err_msg, 300),
+                    timestamp: ts.clone(),
+                    duration_ms: dur_ms.to_i64(),
+                    byte_offset: line_start.to_i64(),
+                    byte_len: line_len.to_i64(),
+                })
+            }
+
+            // Walk assistant content blocks (thinking, text, toolCall) with zero-copy Cursor
+            if (msg_cursor.opt_field("content") catch { _ => .None }) is .Some(cc) {
+                let ckind = cc.kind() catch { _ => std.json.Kind.Null }
+                if ckind == .Array {
+                    let arr = cc
+                    loop {
+                        let elem_opt = arr.next_elem() catch { _ => break }
+                        let .Some(elem) = elem_opt else { break }
+                        let etype = (elem.opt_str_raw("type") catch { _ => .None })
+                        let .Some(et) = etype else { continue }
+                        if raw_eq(et, "text") {
+                            if (elem.opt_str("text") catch { _ => .None }) is .Some(txt) {
+                                let t_clean = txt.trim().clone()
+                                if !t_clean.is_empty() {
+                                    if cur_turn.assistant_buf.len() < 4096 {
+                                        if !cur_turn.assistant_buf.is_empty() { cur_turn.assistant_buf.push_byte('\n') }
+                                        cur_turn.assistant_buf.push_str(truncate_str(t_clean, 4096 - cur_turn.assistant_buf.len()))
+                                    }
+                                    event_seq += 1
+                                    events.push(TraceEvent {
+                                        session_id: session_id.clone(),
+                                        seq: event_seq,
+                                        turn_idx: cur_tidx,
+                                        kind: "assistant",
+                                        role: "assistant",
+                                        tool_name: "".clone(),
+                                        intent: "".clone(),
+                                        is_error: false,
+                                        preview: compact_preview(t_clean, 360),
+                                        timestamp: ts.clone(),
+                                        duration_ms: dur_ms.to_i64(),
+                                        byte_offset: line_start.to_i64(),
+                                        byte_len: line_len.to_i64(),
+                                    })
+                                }
+                            }
+                        } else if raw_eq(et, "thinking") {
+                            if cur_turn.thinking_preview.is_empty() {
+                                if (elem.opt_str("thinking") catch { _ => .None }) is .Some(th) {
+                                    cur_turn.thinking_preview = compact_preview(th, 280)
+                                }
+                            }
+                        } else if raw_eq(et, "toolCall") || raw_eq(et, "tool_use") {
+                            let tname = (elem.opt_str("name") catch { _ => .None }) ?? "unknown"
+                            let intent = (elem.opt_str("intent") catch { _ => .None }) ?? ""
+                            total_tool_calls += 1
+                            cur_turn.tool_calls += 1
+                            let preview_txt = if !intent.is_empty() {
+                                intent.clone()
+                            } else {
+                                // Grab compact arg snippet (e.g. command / path / pattern)
+                                match try elem.opt_field("arguments") {
+                                    .Ok(.Some(ac)) => {
+                                        (ac.opt_str("i") catch { _ => .None })
+                                            ?? (ac.opt_str("command") catch { _ => .None })
+                                            ?? (ac.opt_str("path") catch { _ => .None })
+                                            ?? (ac.opt_str("pattern") catch { _ => .None })
+                                            ?? (ac.opt_str("query") catch { _ => .None })
+                                            ?? ""
+                                    }
+                                    _ => "".clone()
+                                }
+                            }
+                            event_seq += 1
+                            events.push(TraceEvent {
+                                session_id: session_id.clone(),
+                                seq: event_seq,
+                                turn_idx: cur_tidx,
+                                kind: "tool_call",
+                                role: "assistant",
+                                tool_name: move tname,
+                                intent: move intent,
+                                is_error: false,
+                                preview: compact_preview(preview_txt, 240),
+                                timestamp: ts.clone(),
+                                duration_ms: 0,
+                                byte_offset: line_start.to_i64(),
+                                byte_len: line_len.to_i64(),
+                            })
+                        }
+                    }
+                }
+            }
+            continue
+        }
+
+        if role_is_tool {
+            let tname = (msg_cursor.opt_str("toolName") catch { _ => .None }) ?? "tool"
+            let is_err = (msg_cursor.opt_bool("isError") catch { _ => .None }) ?? false
+            let cur_tidx = if next_turn_idx > 0 { next_turn_idx - 1 } else { 0 }
+
+            // Check content text ONLY when isError is true OR grab short preview
+            let preview_txt = match try msg_cursor.opt_field("content") {
+                .Ok(.Some(cc)) => compact_preview(extract_text_from_content(cc, 320), 260)
+                _ => "".clone()
+            }
+
+            // Also detect non-zero exit code in bash toolResult even if isError wasn't set
+            let effective_err = is_err
+                || (tname == "bash" && preview_txt.contains("[exit code ") && !preview_txt.contains("[exit code 0]"))
+
+            if has_turn {
+                if effective_err {
+                    cur_turn.tool_errors += 1
+                    total_tool_errors += 1
+                    cur_turn.err_streak += 1
+                    if cur_turn.err_streak > cur_turn.max_err_streak {
+                        cur_turn.max_err_streak = cur_turn.err_streak
+                    }
+                    let prev_c = cur_turn.tool_err_counts.get(tname) ?? 0u64
+                    cur_turn.tool_err_counts.insert(tname.clone(), prev_c + 1)
+                } else {
+                    cur_turn.err_streak = 0
+                }
+            } else if effective_err {
+                total_tool_errors += 1
+            }
+
+            event_seq += 1
+            events.push(TraceEvent {
+                session_id: session_id.clone(),
+                seq: event_seq,
+                turn_idx: cur_tidx,
+                kind: "tool_result",
+                role: "tool",
+                tool_name: move tname,
+                intent: "".clone(),
+                is_error: effective_err,
+                preview: move preview_txt,
+                timestamp: move ts,
+                duration_ms: 0,
+                byte_offset: line_start.to_i64(),
+                byte_len: line_len.to_i64(),
+            })
+            continue
+        }
+    }
+
+    // Finalize trailing turn
+    if has_turn {
+        turns.push(finalize_turn(session_id, cur_turn, prev_turn_errors, is_sub))
+    }
+
+    // Aggregate session-level frustration stats
+    let max_f: f64 = 0.0
+    let max_uf: f64 = 0.0
+    let max_tf: f64 = 0.0
+    let sum_f: f64 = 0.0
+    let f_turns: i64 = 0
+    let trig_counts = Map.new<str, u64>()
+    let first_user = "".clone()
+
+    for i in 0..turns.len() {
+        let t = turns[i]
+        if first_user.is_empty() && !t.user_text.is_empty() {
+            first_user = compact_preview(t.user_text, 180)
+        }
+        sum_f += t.frustration_score
+        if t.frustration_score > max_f { max_f = t.frustration_score }
+        if t.user_frustration > max_uf { max_uf = t.user_frustration }
+        if t.trace_friction > max_tf { max_tf = t.trace_friction }
+        if t.frustration_score >= 0.45 { f_turns += 1 }
+        for j in 0..t.triggers.len() {
+            let tg = t.triggers[j]
+            let c = trig_counts.get(tg) ?? 0u64
+            trig_counts.insert(tg.clone(), c + 1)
+        }
+    }
+
+    let avg_f = if turns.is_empty() { 0.0 } else { sum_f / turns.len().to_f64() }
+
+    // Top 5 triggers by count
+    let top_trigs: Vec<str> = []
+    let entries = trig_counts.entries()
+    // Simple selection of top 5
+    for _ in 0..5u64 {
+        let best_k = "".clone()
+        let best_v: u64 = 0
+        for e_i in 0..entries.len() {
+            let (k, v) = entries[e_i]
+            let already = false
+            for a_i in 0..top_trigs.len() {
+                if top_trigs[a_i] == k { already = true; break }
+            }
+            if !already && v > best_v {
+                best_v = v
+                best_k = k.clone()
+            }
+        }
+        if best_v == 0 { break }
+        top_trigs.push(move best_k)
+    }
+
+    let project = project_from_cwd(cwd, path)
+    let effective_title = if !title.is_empty() {
+        title.clone()
+    } else if !first_user.is_empty() {
+        truncate_str(first_user, 90)
+    } else {
+        session_id.clone()
+    }
+
+    let summary = SessionSummary {
+        session_id: session_id.clone(),
+        harness: move harness,
+        path: path.clone(),
+        project: move project,
+        cwd: move cwd,
+        title: move effective_title,
+        model: move current_model,
+        is_subagent: is_sub,
+        started_at: move started_at,
+        updated_at: move updated_at,
+        file_size: n.to_i64(),
+        turns_count: turns.len().to_i64(),
+        events_count: events.len().to_i64(),
+        tool_calls: total_tool_calls,
+        tool_errors: total_tool_errors,
+        api_errors: total_api_errors,
+        rule_violations: total_rule_violations,
+        total_tokens: total_tokens,
+        total_cost_usd: total_cost,
+        max_frustration: max_f,
+        avg_frustration: avg_f,
+        max_user_frustration: max_uf,
+        max_trace_friction: max_tf,
+        frustrated_turns: f_turns,
+        severity: severity_bucket(max_f),
+        top_triggers: move top_trigs,
+        first_user_msg: move first_user,
+    }
+
+    ParsedSession {
+        summary: move summary,
+        turns: move turns,
+        events: move events,
+        file_mtime_ns: mtime_ns,
+    }
+}
+
+/// Recursively collects `.jsonl` session files under `root_dir`.
+pub fn collect_jsonl_files(root_dir: str, harness: str, mut out: Vec<(str, str)>) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(root_dir) catch { _ => return }
+    for i in 0..entries.len() {
+        let e = entries[i]
+        if e.name.starts_with(".") { continue }
+        let full = std.path.join(root_dir, e.name)
+        if e.kind == .Dir {
+            collect_jsonl_files(full, harness, mut out)
+        } else if e.name.ends_with(".jsonl") {
+            out.push((move full, harness.clone()))
+        }
+    }
+}
+
+/// Default local session roots (`BLOODTEST_SESSIONS_DIRS` or `~/.omp/agent/sessions`, `~/.claude/projects`, `~/.codex/sessions`).
+pub fn default_session_roots() -> Vec<(str, str)> needs { std.sys.Env, std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    if std.sys.Env.var("BLOODTEST_SESSIONS_DIRS") is .Some(env_d) {
+        let parts = env_d.split(":")
+        for i in 0..parts.len() {
+            let p = parts[i].trim().clone()
+            if !p.is_empty() {
+                out.push((move p, "omp"))
+            }
+        }
+        if !out.is_empty() { return out }
+    }
+    if std.sys.Env.var("HOME") is .Some(home) {
+        let candidates = [
+            (std.path.join(home, ".omp/agent/sessions"), "omp"),
+            (std.path.join(home, ".claude/projects"), "claude"),
+            (std.path.join(home, ".codex/sessions"), "codex"),
+        ]
+        for i in 0..candidates.len() {
+            let (dir, h) = candidates[i]
+            let exists = std.sys.Fs.exists(dir) catch { _ => false }
+            if exists {
+                out.push((dir.clone(), h.clone()))
+            }
+        }
+    }
+    out
+}
